@@ -43,3 +43,7 @@ yarn-error.*
 
 # build output
 releases/
+
+# release key: never commit this
+/secrets/
+*.keystore

@@ -331,6 +331,7 @@
           <a class="btn" data-download href="#steps-install">Download the latest APK</a>
           <a class="btn ghost" href="#features">What is inside</a>
         </div>
+        <p class="sub" id="release-line" style="margin-left: 0; margin-top: 14px;">The newest version is in the download.</p>
       </div>
       <div class="get-card reveal" id="steps-install">
         <ol>
@@ -359,6 +360,21 @@
     link.setAttribute('href', 'https://github.com/' + REPO + '/releases/latest/download/fryz.apk');
     link.setAttribute('download', 'fryz.apk');
   });
+
+  // Show the newest published version and its size, so the page never shows an
+  // old number. The download button always points at the newest release.
+  const releaseLine = document.getElementById('release-line');
+  fetch('https://api.github.com/repos/' + REPO + '/releases/latest')
+    .then((res) => (res.ok ? res.json() : Promise.reject(new Error('no release'))))
+    .then((data) => {
+      const asset = (data.assets || []).find((item) => item.name === 'fryz.apk');
+      const size = asset ? ' · ' + (asset.size / 1048576).toFixed(1) + ' MB' : '';
+      const version = String(data.tag_name || '').replace(/^v/i, '');
+      if (releaseLine && version) releaseLine.textContent = 'Latest version ' + version + size;
+    })
+    .catch(() => {
+      if (releaseLine) releaseLine.textContent = 'The newest version is in the download.';
+    });
 
   // Reveal cards when they scroll into view.
   const revealItems = document.querySelectorAll('.reveal');

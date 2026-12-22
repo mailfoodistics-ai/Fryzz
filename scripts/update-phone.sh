@@ -56,6 +56,19 @@ sed -i -E "s/versionCode [0-9]+/versionCode $VCODE/" "$GSTR"
 sed -i -E "s/versionName \"[^\"]*\"/versionName \"$VERSION\"/" "$GSTR"
 echo "   gradle now: $(grep -E 'versionCode|versionName' "$GSTR" | tr '\n' ' ')"
 
+# Sign every build with the FRYZ release key when it is present. The phone
+# only accepts an install when the key matches the installed app, and Play
+# Protect treats a debug-signed app as a developer build.
+KEYSTORE="$ROOT/secrets/fryz-release.keystore"
+KEYPROPS="$ROOT/secrets/keystore.properties"
+if [ -f "$KEYSTORE" ] && [ -f "$KEYPROPS" ]; then
+  cp "$KEYSTORE" "$SHORT/android/app/fryz-release.keystore"
+  cp "$KEYPROPS" "$SHORT/android/app/keystore.properties"
+  node "$ROOT/scripts/patch-signing.cjs" "$GSTR" "$SHORT/android/app/keystore.properties"
+else
+  echo "   WARNING: secrets/fryz-release.keystore is missing, so the build uses the debug key." >&2
+fi
+
 echo "3/5 Building release APK (takes about 5-10 minutes)"
 cd "$SHORT/android"
 export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
