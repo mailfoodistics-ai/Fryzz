@@ -126,6 +126,11 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
       headers: { accept: 'application/vnd.github+json' },
       signal: controller.signal,
     });
+    // 403 and 429 mean the address used its calls for this hour. Do not keep
+    // asking. The screens wait longer after this error.
+    if (response.status === 403 || response.status === 429) {
+      throw new Error('GitHub is busy. The app will try again later.');
+    }
     if (!response.ok) throw new Error(`Update server answered ${response.status}.`);
     raw = (await response.json()) as RawRelease;
   } catch (error) {

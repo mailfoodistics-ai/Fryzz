@@ -25,6 +25,8 @@ const PHONE_ONLY_SETTINGS = [
   'device_slot',
   'update_checked_at',
   'cloud_member_sync_result',
+  'shared_pull_runs',
+  'last_shared_pull_at',
 ];
 const PHONE_ONLY_FILTER = PHONE_ONLY_SETTINGS.map((key) => `'${key}'`).join(', ');
 
@@ -376,16 +378,29 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
   const runs = (runRows ?? []) as { id: string; device_id: string; completed_at: string }[];
   if (!runs.length) throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
 
-  const latestPerDevice: string[] = [];
+  // This phone already holds its own copy, so its own backup is never pulled.
+  const deviceId = await getDeviceId();
+  const latestPerDevice: { deviceId: string; runId: string }[] = [];
   const seen = new Set<string>();
   for (const run of runs) {
     if (seen.has(run.device_id)) continue;
     seen.add(run.device_id);
-    latestPerDevice.push(run.id);
-    if (latestPerDevice.length >= 4) break;
+    if (run.device_id === deviceId) continue;
+    latestPerDevice.push({ deviceId: run.device_id, runId: run.id });
+    if (latestPerDevice.length >= 3) break;
   }
 
-  const tables = await downloadSharedTables(latestPerDevice);
+  // A phone that has not uploaded since the last pull has nothing new. Skip it,
+  // so a sync downloads only the changed backups, not every old one.
+  const pulled = await getSetting<Record<string, string>>('shared_pull_runs', {});
+  const due = latestPerDevice.filter((run) => pulled[run.deviceId] !== run.runId);
+  if (!due.length) {
+    await setSetting('supabase_business_id', workspaceId);
+    await setSetting('last_shared_pull_at', nowIso());
+    return { tables: 0, rows: 0 };
+  }
+
+  const tables = await downloadSharedTables(due.map((run) => run.runId));
   let rows = 0;
   await transaction(async () => {
     // Shop details and GST first, then the menu, so items always find their shop.
@@ -399,6 +414,9 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
     await run('UPDATE businesses SET name = COALESCE(NULLIF(name, \'\'), ?) WHERE id = ?', [business.name, business.id]);
   });
 
+  const nextPulled = { ...pulled };
+  for (const run of due) nextPulled[run.deviceId] = run.runId;
+  await setSetting('shared_pull_runs', nextPulled);
   await setSetting('supabase_business_id', workspaceId);
   await setSetting('last_shared_pull_at', nowIso());
   return { tables: Object.keys(tables).length, rows };
@@ -424,14 +442,17 @@ export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remain
   const sessionEmail = sessionData.session.user.email ?? null;
   const cloudBusinessId = await ensureCloudWorkspace(sessionEmail);
 
+  // Only this phone's own open orders pause the upload. An open order on the
+  // other phone must never block this phone.
+  const deviceId = await getDeviceId();
   const openOrders = await first<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled')`,
+    `SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled') AND device_id = ?`,
+    [deviceId],
   );
   if ((openOrders?.count ?? 0) > 0) {
     throw new SnapshotDeferredError(`Cloud sync is paused while ${openOrders?.count} order${openOrders?.count === 1 ? ' is' : 's are'} still open.`);
   }
 
-  const deviceId = await getDeviceId();
   const snapshotDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
   const snapshot = await collectSnapshot();
   const { data: existing, error: lookupError } = await supabase
@@ -499,7 +520,11 @@ export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remain
 }
 
 async function assertSnapshotStable(expectedDigest: string): Promise<void> {
-  const active = await first<{ count: number }>(`SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled')`);
+  const deviceId = await getDeviceId();
+  const active = await first<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled') AND device_id = ?`,
+    [deviceId],
+  );
   if ((active?.count ?? 0) > 0) {
     throw new SnapshotDeferredError('A new order started during upload. The snapshot will retry after it is finished.');
   }

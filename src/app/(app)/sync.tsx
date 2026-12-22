@@ -301,7 +301,11 @@ export default function SyncScreen() {
             setPullMessage(null);
             void pullSharedData()
               .then(async (result) => {
-                setPullMessage(`Done. ${result.rows} rows came from the cloud. This phone now shows the same menu and settings.`);
+                setPullMessage(
+                  result.rows
+                    ? `Done. ${result.rows} new rows came from the cloud. This phone now shows the same data.`
+                    : 'Done. The cloud has nothing new since the last sync. This phone is up to date.',
+                );
                 await queryClient.invalidateQueries();
               })
               .catch((e: unknown) => setPullMessage(e instanceof Error ? e.message : 'Could not get the settings.'))
