@@ -228,6 +228,12 @@ async function tableColumns(table: string): Promise<string[]> {
   return columns.map((column) => column.name);
 }
 
+type ColumnDetails = { name: string; type: string; notnull: number; dflt_value: string | null; pk: number };
+
+async function tableDetails(table: string): Promise<ColumnDetails[]> {
+  return all<ColumnDetails>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+}
+
 async function resolveCloudWorkspace(): Promise<{ workspaceId: string; business: { id: string; name: string } }> {
   if (!isSupabaseConfigured()) throw new SnapshotSetupError('Add the Supabase project URL and anon key first.');
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
@@ -286,10 +292,10 @@ async function applySharedRow(
 ): Promise<boolean> {
   // The invoice counter belongs to one phone. Copying it would give two phones
   // the same invoice number, so this phone keeps its own counter.
-  const columns = (await tableColumns(table)).filter(
-    (name) => !(table === 'gst_settings' && name === 'next_invoice_no'),
+  const details = (await tableDetails(table)).filter(
+    (column) => !(table === 'gst_settings' && column.name === 'next_invoice_no'),
   );
-  if (!columns.length) return false;
+  if (!details.length) return false;
 
   // Two phones can print token 5 on the same day. The token stays unique per
   // day on this phone, so a pulled order with a taken token takes the next free
@@ -314,13 +320,41 @@ async function applySharedRow(
     if (!key || PHONE_ONLY_SETTINGS.includes(key)) return false;
   }
 
-  const values = columns.map((name) => {
-    if (name === 'business_id' || (name === 'id' && table === 'businesses')) return businessId;
-    const raw = row[name];
-    if (raw === undefined || raw === null) return null;
-    if (typeof raw === 'object') return JSON.stringify(raw);
-    return raw as string | number;
-  });
+  // An older cloud backup can leave out a column that this phone requires, for
+  // example payments.sync_status. A missing column keeps the local value or the
+  // table default instead of writing NULL over a NOT NULL rule.
+  const columns: string[] = [];
+  const values: (string | number | null)[] = [];
+  for (const column of details) {
+    const isKey = column.pk > 0 || (table === 'business_settings' && column.name === 'key');
+    if (column.name === 'business_id' || (column.name === 'id' && table === 'businesses')) {
+      columns.push(column.name);
+      values.push(businessId);
+      continue;
+    }
+    const raw = row[column.name];
+    if (raw !== undefined && raw !== null) {
+      columns.push(column.name);
+      values.push(typeof raw === 'object' ? JSON.stringify(raw) : (raw as string | number));
+      continue;
+    }
+    const required = column.notnull === 1 && !column.dflt_value;
+    if (isKey) {
+      // A row with no key cannot be written. Leave it out.
+      console.warn(`Skipped a ${table} row without ${column.name}.`);
+      return false;
+    }
+    if (!required) continue;
+    // A required value that the cloud row does not carry makes a broken row.
+    // Leave that row out instead of writing a half payment or a half order.
+    if (column.name !== 'idempotency_key') {
+      console.warn(`Skipped a ${table} row without ${column.name}.`);
+      return false;
+    }
+    columns.push(column.name);
+    values.push(String(row.id ?? ''));
+  }
+  if (!columns.length) return false;
 
   const where =
     table === 'business_settings'
