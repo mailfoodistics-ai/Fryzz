@@ -9,7 +9,7 @@ import { getBusiness, getSetting, getSyncSettings, setSetting, SETTING_KEYS, typ
 import { prettyDateTime } from '@/lib/dates';
 import { hasSecureSessionStorage, isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { resetFailedBackoff, syncQueueDetails } from '@/sync/supabaseEngine';
-import { pullShopSettings, syncCloudMembers } from '@/sync/supabaseSnapshot';
+import { pullSharedData, syncCloudMembers } from '@/sync/supabaseSnapshot';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
@@ -201,7 +201,7 @@ export default function SyncScreen() {
           The first sync links the cloud workspace by itself. It creates one for the owner when none exists.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
-          Auto sync runs once a day at 5 AM when something is waiting. It sends slowly in small batches, then marks the rows synced and clears the queue. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
+          Auto sync runs once a day at 5 AM. It sends this phone's data up, then it brings the other phone's menu and settings down, so the owner and the manager see the same menu and the same settings. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
           Sales stay on SQLite for rush-hour speed. A complete snapshot uploads only after every order is finished. When Supabase confirms it, those uploaded queue rows are removed from SQLite.
@@ -281,13 +281,13 @@ export default function SyncScreen() {
         {cloudMessage ? <Txt variant="small" tone="success" style={{ marginTop: spacing.sm }}>{cloudMessage}</Txt> : null}
       </Card>
 
-      <SectionTitle title="Shop settings" />
+      <SectionTitle title="Shared menu and settings" />
       <Card>
         <Txt variant="small" tone="muted">
-          Copy the UPI IDs, the receipt text and the shop details from the newest cloud backup to this phone. Orders stay as they are on this phone.
+          Copy the UPI IDs, the receipt text, the shop details, the GST settings and the whole menu from the cloud to this phone. Orders and logins stay on this phone.
         </Txt>
         <Button
-          title={pullBusy ? 'Getting settings…' : 'Get settings from cloud'}
+          title={pullBusy ? 'Getting data…' : 'Get menu and settings from cloud'}
           icon="cloud-download-outline"
           style={{ marginTop: spacing.md }}
           loading={pullBusy}
@@ -299,18 +299,10 @@ export default function SyncScreen() {
             }
             setPullBusy(true);
             setPullMessage(null);
-            void pullShopSettings()
-              .then(async (keys) => {
-                setPullMessage(
-                  keys.includes('upi')
-                    ? 'Done. This phone now has the cloud UPI ID.'
-                    : 'Done. This phone now has the cloud shop settings.',
-                );
-                await queryClient.invalidateQueries({ queryKey: ['upi'] });
-                await queryClient.invalidateQueries({ queryKey: ['business'] });
-                await queryClient.invalidateQueries({ queryKey: ['gst'] });
-                await queryClient.invalidateQueries({ queryKey: ['receipt'] });
-                await queryClient.invalidateQueries({ queryKey: ['printer'] });
+            void pullSharedData()
+              .then(async (result) => {
+                setPullMessage(`Done. ${result.rows} rows came from the cloud. This phone now shows the same menu and settings.`);
+                await queryClient.invalidateQueries();
               })
               .catch((e: unknown) => setPullMessage(e instanceof Error ? e.message : 'Could not get the settings.'))
               .finally(() => setPullBusy(false));

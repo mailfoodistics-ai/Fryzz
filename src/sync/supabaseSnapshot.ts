@@ -203,12 +203,29 @@ export async function restoreLatestCloudSnapshot(): Promise<{ tables: number; ro
 }
 
 /**
- * Copies the shop settings from the newest cloud backup to this phone: the UPI
- * IDs, the receipt text, the printer defaults and the shop details. It does not
- * touch orders, menu or login data. A manager taps this to see the owner's new
- * UPI ID without a full restore.
+ * Shared data is the menu and the shop settings. The owner and the manager must
+ * see the same menu, the same UPI IDs and the same receipt text on every phone.
+ * The upload sends this phone's copy to the cloud. This pull brings the newest
+ * copy of every phone back down, so the phones meet at the same page.
  */
-export async function pullShopSettings(): Promise<string[]> {
+const SHARED_TABLES = [
+  'businesses',
+  'gst_settings',
+  'business_settings',
+  'categories',
+  'menu_items',
+  'item_variants',
+  'add_ons',
+] as const;
+const SHARED_FILTER = SHARED_TABLES.map((name) => `'${name}'`).join(', ');
+
+/** Tables with an updated_at column: the newer edit wins. */
+async function tableColumns(table: string): Promise<string[]> {
+  const columns = await all<ColumnInfo>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+  return columns.map((column) => column.name);
+}
+
+async function resolveCloudWorkspace(): Promise<{ workspaceId: string; business: { id: string; name: string } }> {
   if (!isSupabaseConfigured()) throw new SnapshotSetupError('Add the Supabase project URL and anon key first.');
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   if (sessionError) throw sessionError;
@@ -222,91 +239,155 @@ export async function pullShopSettings(): Promise<string[]> {
   const workspaces = (workspaceRows ?? []) as { id: string }[];
   if (!workspaces.length) throw new SnapshotSetupError('This account has no cloud workspace yet.');
   const saved = await getSetting<string | null>('supabase_business_id', null);
-  const businessId = (saved && workspaces.find((item) => item.id === saved)?.id) || workspaces[0].id;
+  const workspaceId = (saved && workspaces.find((item) => item.id === saved)?.id) || workspaces[0].id;
+  const business = await requireBusiness();
+  return { workspaceId, business: { id: business.id, name: business.name } };
+}
 
-  const { data: runRows, error: runError } = await supabase
-    .from('cloud_snapshot_runs')
-    .select('id')
-    .eq('business_id', businessId)
-    .eq('status', 'complete')
-    .order('completed_at', { ascending: false })
-    .limit(1);
-  if (runError) throw new SnapshotSetupError(`Could not read cloud backups: ${runError.message}`);
-  const latestRun = (runRows ?? [])[0] as { id: string } | undefined;
-  if (!latestRun) throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
+type SharedChunk = { table_name: string; rows: Record<string, unknown>[] };
 
-  const { data: chunkRows, error: chunkError } = await supabase
-    .from('cloud_snapshot_chunks')
-    .select('table_name,rows')
-    .eq('run_id', latestRun.id)
-    .in('table_name', ['business_settings', 'businesses', 'gst_settings']);
-  if (chunkError) throw new SnapshotSetupError(`Could not download the settings: ${chunkError.message}`);
-
+async function downloadSharedTables(runIds: string[]): Promise<Record<string, Record<string, unknown>[]>> {
   const tables: Record<string, Record<string, unknown>[]> = {};
-  for (const chunk of (chunkRows ?? []) as { table_name: string; rows: Record<string, unknown>[] }[]) {
-    if (!tables[chunk.table_name]) tables[chunk.table_name] = [];
-    tables[chunk.table_name].push(...chunk.rows);
+  for (const runId of runIds) {
+    const { data, error } = await supabase
+      .from('cloud_snapshot_chunks')
+      .select('table_name,rows')
+      .eq('run_id', runId)
+      .in('table_name', SHARED_TABLES as unknown as string[])
+      .order('chunk_index', { ascending: true });
+    if (error) throw new SnapshotSetupError(`Could not download the shop data: ${error.message}`);
+    for (const chunk of (data ?? []) as SharedChunk[]) {
+      if (!tables[chunk.table_name]) tables[chunk.table_name] = [];
+      tables[chunk.table_name].push(...chunk.rows);
+    }
+  }
+  return tables;
+}
+
+/**
+ * Writes one shared row on this phone. A newer local edit is kept, so a pull
+ * never undoes work that this phone has not uploaded yet.
+ */
+async function applySharedRow(
+  table: string,
+  row: Record<string, unknown>,
+  businessId: string,
+): Promise<boolean> {
+  // The invoice counter belongs to one phone. Copying it would give two phones
+  // the same invoice number, so this phone keeps its own counter.
+  const columns = (await tableColumns(table)).filter(
+    (name) => !(table === 'gst_settings' && name === 'next_invoice_no'),
+  );
+  if (!columns.length) return false;
+  if (table === 'business_settings') {
+    const key = String(row.key ?? '');
+    if (!key || PHONE_ONLY_SETTINGS.includes(key)) return false;
   }
 
-  const business = await requireBusiness();
-  const copiedKeys: string[] = [];
-  const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
-
-  await transaction(async () => {
-    for (const row of tables.business_settings ?? []) {
-      const key = String(row.key ?? '');
-      if (!key || PHONE_ONLY_SETTINGS.includes(key)) continue;
-      const value = typeof row.value === 'string' ? row.value : JSON.stringify(row.value ?? null);
-      await run(
-        `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES (?,?,?,?)
-         ON CONFLICT(business_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-        [business.id, key, value, nowIso()],
-      );
-      copiedKeys.push(key);
-    }
-
-    const shop = (tables.businesses ?? [])[0];
-    if (shop) {
-      await run(
-        `UPDATE businesses SET name=?, cart_name=?, logo_uri=?, phone=?, email=?, address=?, landmark=?, maps_url=?, latitude=?, longitude=?, updated_at=? WHERE id=?`,
-        [
-          text(shop.name) ?? business.name,
-          text(shop.cart_name),
-          text(shop.logo_uri),
-          text(shop.phone),
-          text(shop.email),
-          text(shop.address),
-          text(shop.landmark),
-          text(shop.maps_url),
-          text(shop.latitude),
-          text(shop.longitude),
-          nowIso(),
-          business.id,
-        ],
-      );
-    }
-
-    const gst = (tables.gst_settings ?? [])[0];
-    if (gst) {
-      await run(
-        `UPDATE gst_settings SET enabled=?, gstin=?, inclusive=?, cgst_rate=?, sgst_rate=?, igst_rate=?, invoice_prefix=?, place_of_supply=? WHERE business_id=?`,
-        [
-          Number(gst.enabled ?? 0),
-          text(gst.gstin),
-          Number(gst.inclusive ?? 1),
-          Number(gst.cgst_rate ?? 0),
-          Number(gst.sgst_rate ?? 0),
-          Number(gst.igst_rate ?? 0),
-          text(gst.invoice_prefix) ?? 'INV',
-          text(gst.place_of_supply),
-          business.id,
-        ],
-      );
-    }
+  const values = columns.map((name) => {
+    if (name === 'business_id' || (name === 'id' && table === 'businesses')) return businessId;
+    const raw = row[name];
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw === 'object') return JSON.stringify(raw);
+    return raw as string | number;
   });
 
-  await setSetting('supabase_business_id', businessId);
-  return copiedKeys;
+  const where =
+    table === 'business_settings'
+      ? { sql: 'business_id = ? AND key = ?', args: [businessId, String(row.key ?? '')] }
+      : table === 'gst_settings' || table === 'businesses'
+        ? { sql: table === 'gst_settings' ? 'business_id = ?' : 'id = ?', args: [businessId] }
+        : { sql: 'id = ?', args: [String(row.id ?? '')] };
+  const local = await first<Record<string, unknown>>(
+    `SELECT * FROM ${quoteIdentifier(table)} WHERE ${where.sql}`,
+    where.args,
+  );
+
+  if (local && columns.includes('updated_at')) {
+    const localAt = String(local.updated_at ?? '');
+    const cloudAt = String(row.updated_at ?? '');
+    if (localAt && cloudAt && localAt >= cloudAt) return false;
+  }
+
+  const conflict =
+    table === 'business_settings' ? '(business_id, key)' : table === 'gst_settings' ? '(business_id)' : '(id)';
+  const insertColumns = columns.map(quoteIdentifier).join(', ');
+  const placeholders = columns.map(() => '?').join(', ');
+  const updates = columns
+    .filter((name) => name !== 'id' && name !== 'business_id' && name !== 'key')
+    .map((name) => `${quoteIdentifier(name)} = excluded.${quoteIdentifier(name)}`)
+    .join(', ');
+  const statement = updates
+    ? `INSERT INTO ${quoteIdentifier(table)} (${insertColumns}) VALUES (${placeholders}) ON CONFLICT${conflict} DO UPDATE SET ${updates}`
+    : `INSERT INTO ${quoteIdentifier(table)} (${insertColumns}) VALUES (${placeholders}) ON CONFLICT${conflict} DO NOTHING`;
+  await run(statement, values);
+  return true;
+}
+
+/**
+ * Brings the menu and the shop settings from the cloud to this phone: UPI IDs,
+ * receipt text, printer defaults, shop details, GST, categories, menu items,
+ * variants and add-ons. Orders and logins stay on this phone. Every phone that
+ * uses the same cloud workspace ends up with the same menu and the same settings.
+ */
+export async function pullSharedData(): Promise<{ tables: number; rows: number }> {
+  const { workspaceId, business } = await resolveCloudWorkspace();
+
+  // Look at the newest backup of every phone from the last week. One phone
+  // uploads one complete copy, so the newest copy of each phone must meet.
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: runRows, error: runError } = await supabase
+    .from('cloud_snapshot_runs')
+    .select('id,device_id,completed_at')
+    .eq('business_id', workspaceId)
+    .eq('status', 'complete')
+    .gte('completed_at', since)
+    .order('completed_at', { ascending: false })
+    .limit(20);
+  if (runError) throw new SnapshotSetupError(`Could not read cloud backups: ${runError.message}`);
+  const runs = (runRows ?? []) as { id: string; device_id: string; completed_at: string }[];
+  if (!runs.length) throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
+
+  const latestPerDevice: string[] = [];
+  const seen = new Set<string>();
+  for (const run of runs) {
+    if (seen.has(run.device_id)) continue;
+    seen.add(run.device_id);
+    latestPerDevice.push(run.id);
+    if (latestPerDevice.length >= 4) break;
+  }
+
+  const tables = await downloadSharedTables(latestPerDevice);
+  let rows = 0;
+  await transaction(async () => {
+    // Shop details and GST first, then the menu, so items always find their shop.
+    for (const table of ['businesses', 'gst_settings', 'business_settings'] as const) {
+      for (const row of tables[table] ?? []) {
+        if (await applySharedRow(table, row, business.id)) rows += 1;
+      }
+    }
+    for (const table of ['categories', 'menu_items', 'item_variants', 'add_ons'] as const) {
+      for (const row of tables[table] ?? []) {
+        if (await applySharedRow(table, row, business.id)) rows += 1;
+      }
+    }
+    await run('UPDATE businesses SET name = COALESCE(NULLIF(name, \'\'), ?) WHERE id = ?', [business.name, business.id]);
+  });
+
+  await setSetting('supabase_business_id', workspaceId);
+  await setSetting('last_shared_pull_at', nowIso());
+  return { tables: Object.keys(tables).length, rows };
+}
+
+/** True when today's 5 AM copy has not come down yet. */
+export async function sharedPullDue(): Promise<boolean> {
+  const last = await getSetting<string | null>('last_shared_pull_at', null);
+  const now = new Date();
+  const fiveAm = new Date(now);
+  fiveAm.setHours(5, 0, 0, 0);
+  if (now < fiveAm) return false;
+  if (!last) return true;
+  return new Date(last) < fiveAm;
 }
 
 export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remaining: number; unchanged?: boolean }> {

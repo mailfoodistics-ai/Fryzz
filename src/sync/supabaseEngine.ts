@@ -1,6 +1,6 @@
 import { all, first, nowIso, run } from '@/db/client';
 import { getDeviceId } from '@/data/auth';
-import { uploadSupabaseSnapshot, SnapshotDeferredError, SnapshotSetupError } from './supabaseSnapshot';
+import { pullSharedData, uploadSupabaseSnapshot, SnapshotDeferredError, SnapshotSetupError } from './supabaseSnapshot';
 import type { QueueEntry } from './queue';
 
 export type PushResult = {
@@ -10,6 +10,8 @@ export type PushResult = {
   error?: string;
   skipped?: boolean;
   deferred?: boolean;
+  /** Set when the upload worked but the menu and settings did not come down. */
+  pullError?: string;
 };
 
 /**
@@ -26,7 +28,17 @@ export async function pushPending(): Promise<PushResult> {
     // uploaded work never shows again in the sync queue.
     await run('DELETE FROM sync_queue');
     const left = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue');
-    return { ok: true, pushed: result.pushed, remaining: left?.n ?? 0 };
+    // After the upload, bring the other phone's menu and settings down. Both
+    // phones then show the same menu and the same UPI IDs. A pull problem must
+    // not fail the upload, so the error is kept in the queue log only.
+    let pullError: string | undefined;
+    try {
+      await pullSharedData();
+    } catch (error) {
+      pullError = error instanceof Error ? error.message : 'Could not read the cloud menu.';
+      console.warn('Shared data pull failed:', pullError);
+    }
+    return { ok: true, pushed: result.pushed, remaining: left?.n ?? 0, pullError };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Sync failed.';
     if (error instanceof SnapshotDeferredError) {

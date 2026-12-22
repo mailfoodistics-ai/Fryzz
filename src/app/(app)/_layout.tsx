@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
+import { useQueryClient } from '@tanstack/react-query';
 import { Redirect, Slot, Tabs, usePathname, useRouter } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions } from 'react-native';
@@ -7,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pop } from '@/components/motion';
 import { checkForUpdate, getUpdateSettings } from '@/data/appUpdates';
 import { getSetting, setSetting } from '@/data/settings';
+import { pullSharedData, sharedPullDue } from '@/sync/supabaseSnapshot';
 import { useSync } from '@/state/sync';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -65,6 +67,15 @@ function SyncBridge() {
   const setOnline = useSync((state) => state.setOnline);
   const refresh = useSync((state) => state.refresh);
   const sync = useSync((state) => state.sync);
+  const syncing = useSync((state) => state.syncing);
+  const queryClient = useQueryClient();
+
+  // Every screen reads the database. After a sync writes new menu rows or new
+  // settings, the screens must read them again to show the good numbers.
+  useEffect(() => {
+    if (!syncing) void queryClient.invalidateQueries();
+  }, [syncing, queryClient]);
+
   useEffect(() => {
     void refresh();
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -75,24 +86,50 @@ function SyncBridge() {
     // Auto sync at 5 AM. It uses the same lock as the manual button, so the two never overlap.
     const maybeAutoSync = () => {
       const state = useSync.getState();
-      if (!state.online || state.pending === 0) {
+      if (!state.online) {
         void state.refresh();
         return;
       }
       const now = new Date();
       const fiveAm = new Date(now);
       fiveAm.setHours(AUTO_SYNC_HOUR, 0, 0, 0);
-      if (now < fiveAm) return;
-      // Already synced after 5 AM today? Then wait for tomorrow.
-      if (state.lastSyncAt && new Date(state.lastSyncAt) >= fiveAm) return;
-      void state.sync();
+      if (now < fiveAm) {
+        void state.refresh();
+        return;
+      }
+      if (state.pending > 0) {
+        // Already synced after 5 AM today? Then wait for tomorrow.
+        if (state.lastSyncAt && new Date(state.lastSyncAt) >= fiveAm) return;
+        void state.sync();
+        return;
+      }
+      // Nothing to send. Still bring the other phone's menu and settings down
+      // once a day, so both phones show the same menu and the same UPI IDs.
+      void sharedPullDue()
+        .then(async (due) => {
+          if (!due) {
+            await state.refresh();
+            return;
+          }
+          try {
+            await pullSharedData();
+            await queryClient.invalidateQueries();
+          } catch (error) {
+            // Mark the try, so a phone that cannot reach the cloud waits until
+            // tomorrow instead of trying every five minutes.
+            await setSetting('last_shared_pull_at', new Date().toISOString());
+            console.warn('Shared data pull skipped:', error instanceof Error ? error.message : error);
+          }
+          await state.refresh();
+        })
+        .catch(() => {});
     };
     const timer = setInterval(maybeAutoSync, AUTO_SYNC_CHECK_MS);
     return () => {
       clearInterval(timer);
       unsubscribe();
     };
-  }, [refresh, setOnline, sync]);
+  }, [queryClient, refresh, setOnline, sync]);
   return null;
 }
 
