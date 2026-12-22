@@ -4,7 +4,7 @@ import { all, first, nowIso, run } from '@/db/client';
 import { hashPin, randomSalt, uuid } from '@/lib/ids';
 import { ADMIN_PERMISSIONS, MANAGER_PERMISSIONS } from '@/lib/permissions';
 import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { getSetting, requireBusiness, setSetting } from './settings';
+import { getBusiness, getSetting, requireBusiness, setSetting } from './settings';
 
 export type UserRow = {
   id: string;
@@ -53,16 +53,25 @@ export async function countUsers(): Promise<number> {
 }
 
 /**
- * Adds a cloud account with this email to the owner's workspace. Best effort:
- * it needs an owner cloud session and a linked workspace.
+ * Adds a cloud account with this email to the owner's workspace. It makes the
+ * workspace first when the owner has none, so a manager is never left out.
  */
 async function linkCloudMember(email: string): Promise<string | null> {
-  const businessId = await getSetting<string | null>('supabase_business_id', null);
-  if (!businessId) return 'No cloud workspace is linked yet. Sign in on Sync, then add this manager again to share the workspace.';
   const { data: sessionData } = await supabase.auth.getSession();
-  if (!sessionData.session) return 'The owner is not signed in to the cloud. Sign in on Sync, then add this manager again.';
+  if (!sessionData.session) {
+    return 'The owner is not signed in to the cloud on this phone. Log out, then log in again with the owner email and password.';
+  }
+  let businessId = await getSetting<string | null>('supabase_business_id', null);
+  if (!businessId) {
+    try {
+      const { ensureCloudWorkspace } = await import('@/sync/supabaseSnapshot');
+      businessId = await ensureCloudWorkspace(normalizeEmail(sessionData.session.user.email ?? ''));
+    } catch (e) {
+      return `The cloud workspace is not ready. ${e instanceof Error ? e.message : 'Try again.'}`;
+    }
+  }
   const { error } = await supabase.rpc('add_cloud_member_by_email', { target_business_id: businessId, member_email: email });
-  if (error) return error.message;
+  if (error) return `The cloud did not add this manager. ${error.message}`;
   return null;
 }
 
@@ -114,7 +123,24 @@ export async function createUser(input: {
     `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
     [uuid(), input.businessId, input.role, now],
   );
+
+  // Put the new manager into the cloud backup at once, so their phone can log
+  // in before the daily 5 AM sync. Best effort: the daily sync covers a failure.
+  if (input.role === 'manager' && input.signUpCloud) {
+    void pushCloudSnapshotSoon();
+  }
+
   return { id, notice, warning };
+}
+
+/** Uploads a backup without blocking the screen. Errors stay quiet. */
+async function pushCloudSnapshotSoon(): Promise<void> {
+  try {
+    const { uploadSupabaseSnapshot } = await import('@/sync/supabaseSnapshot');
+    await uploadSupabaseSnapshot();
+  } catch {
+    // Open orders or no internet. The daily sync tries again.
+  }
 }
 
 async function finishSignIn(user: UserRow): Promise<AuthUser> {
@@ -129,10 +155,80 @@ async function finishSignIn(user: UserRow): Promise<AuthUser> {
   };
 }
 
+/** The local cart account for an email, if this phone has one. */
+async function findUserByEmail(email: string): Promise<UserRow | null> {
+  return first<UserRow>('SELECT * FROM users WHERE lower(email) = ?', [email]);
+}
+
+/** Plain words for the common cloud sign-in errors. */
+export function friendlyCloudError(message: string | null | undefined): string | null {
+  const text = (message ?? '').trim();
+  if (!text) return null;
+  if (/email not confirmed|not confirmed/i.test(text)) {
+    return 'Confirm your email first. Open the link Supabase sent you, then try again. Check the spam folder too.';
+  }
+  if (/invalid login credentials/i.test(text)) return 'Email or password is wrong.';
+  if (/rate limit|too many/i.test(text)) return 'Too many tries. Wait a minute, then try again.';
+  if (/network|fetch|timeout/i.test(text)) return 'The phone cannot reach the cloud. Check the internet and try again.';
+  return text;
+}
+
+/** The cloud cart workspace that this signed-in account belongs to, if any. */
+async function cloudWorkspaceForAccount(): Promise<string | null> {
+  const { data: userData } = await supabase.auth.getUser();
+  const userId = userData.user?.id;
+  if (!userId) return null;
+  const { data, error } = await supabase.from('cloud_business_members').select('business_id').eq('user_id', userId).limit(5);
+  if (error) return null;
+  const ids = ((data ?? []) as { business_id: string }[]).map((row) => row.business_id);
+  if (!ids.length) return null;
+  const saved = await getSetting<string | null>('supabase_business_id', null);
+  return saved && ids.includes(saved) ? saved : ids[0];
+}
+
+/**
+ * Adds a cloud account to this phone after the cart data came down. The cloud
+ * already checked the password, so a manager can log in here without waiting
+ * for the owner to upload a newer backup.
+ */
+async function adoptCloudAccount(input: { email: string; password: string; name: string | null }): Promise<UserRow | null> {
+  const business = await getBusiness();
+  if (!business) return null;
+  const salt = randomSalt();
+  const hash = await hashPin(input.password, salt);
+  const now = nowIso();
+  const existing = await findUserByEmail(input.email);
+  if (existing) {
+    await run('UPDATE users SET business_id = ?, role = ?, pin_hash = ?, pin_salt = ?, active = 1, updated_at = ? WHERE id = ?', [
+      business.id,
+      existing.role === 'admin' ? 'admin' : 'manager',
+      hash,
+      salt,
+      now,
+      existing.id,
+    ]);
+  } else {
+    const displayName = (input.name ?? '').trim() || input.email.split('@')[0];
+    await run(
+      `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
+      [uuid(), business.id, displayName, input.email, null, 'manager', hash, salt, now, now],
+    );
+    await run(
+      `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
+      [uuid(), business.id, 'manager', now],
+    );
+  }
+  return findUserByEmail(input.email);
+}
+
 /**
  * Signs in with email and password. Uses Supabase auth when keys are set, then
  * maps the cloud user to the local cart account by email. Without keys it falls
  * back to the local password hash so the cart still opens offline.
+ *
+ * A new phone with no cart first pulls the cloud backup, then joins the account
+ * to the cart. That way a manager can log in on any phone.
  */
 export async function authenticateByEmail(emailInput: string, password: string): Promise<AuthUser> {
   const email = normalizeEmail(emailInput);
@@ -143,31 +239,56 @@ export async function authenticateByEmail(emailInput: string, password: string):
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (!error) {
       const cloudEmail = normalizeEmail(data.user?.email ?? email);
-      let user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [cloudEmail]);
-      if (!user) {
-        // New phone: pull the latest cloud backup, then look for the account again.
-        const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
-        if ((local?.n ?? 0) === 0) {
-          try {
-            const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
-            await restoreLatestCloudSnapshot();
-            user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [cloudEmail]);
-          } catch {
-            // The error below explains what is missing.
-          }
+      const cloudName = (data.user?.user_metadata?.full_name as string | undefined) ?? null;
+      const found = await findUserByEmail(cloudEmail);
+      if (found?.active === 1) return finishSignIn(found);
+
+      // New phone: pull the latest cloud backup, then look for the account again.
+      const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
+      let restored = false;
+      let restoreProblem: string | null = null;
+      if ((local?.n ?? 0) === 0) {
+        try {
+          const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
+          await restoreLatestCloudSnapshot();
+          restored = true;
+        } catch (e) {
+          restoreProblem = e instanceof Error ? e.message : null;
         }
+        const afterRestore = await findUserByEmail(cloudEmail);
+        if (afterRestore?.active === 1) return finishSignIn(afterRestore);
       }
-      if (!user) throw new Error('No cart account is linked to this email on this phone, and no cloud backup was found.');
-      return finishSignIn(user);
+
+      // The cloud accepted the password. When this account belongs to the cart
+      // workspace, add it to this phone so the manager can log in.
+      const workspaceId = await cloudWorkspaceForAccount();
+      if (workspaceId) {
+        await setSetting('supabase_business_id', workspaceId);
+        if (restored) {
+          const adopted = await adoptCloudAccount({ email: cloudEmail, password, name: cloudName });
+          if (adopted) return finishSignIn(adopted);
+        }
+        throw new Error(
+          restoreProblem
+            ? `The cloud cart data did not come down. ${restoreProblem}`
+            : 'The cloud has no complete backup yet. Ask the owner to open More > Sync and tap Sync now. Then log in again.',
+        );
+      }
+
+      throw new Error(
+        'The owner has not added this email to the cart cloud. Ask the owner to open Managers, open your account and tap Save again.',
+      );
     }
-    cloudProblem = error.message;
+    cloudProblem = friendlyCloudError(error.message);
   }
 
   // Local password check. It keeps the cart usable when the cloud sign-in fails
   // (no internet, or the cloud account is not verified yet). Sync explains what
   // is still missing.
   const user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [email]);
-  if (!user) throw new Error('No cart account is linked to this email.');
+  if (!user) {
+    throw new Error(cloudProblem ?? 'No cart account is linked to this email on this phone.');
+  }
   const hash = await hashPin(password, user.pin_salt);
   if (hash !== user.pin_hash) throw new Error(cloudProblem ?? 'Email or password is wrong.');
   return finishSignIn(user);

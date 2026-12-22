@@ -66,7 +66,7 @@ async function collectSnapshot(): Promise<{ tables: SnapshotTable[]; rowCount: n
  * 3. No workspace yet and the account is the owner: create one.
  * A manager with no workspace is asked to get added by the owner.
  */
-async function ensureCloudWorkspace(sessionEmail: string | null): Promise<string> {
+export async function ensureCloudWorkspace(sessionEmail: string | null): Promise<string> {
   const saved = await getSetting<string | null>('supabase_business_id', null);
 
   const { data, error } = await supabase
@@ -111,12 +111,8 @@ async function shareWorkspaceWithManagers(workspaceId: string, role: string | nu
   if (!managers.length) return 'No local managers to add.';
   const lines: string[] = [];
   for (const { email } of managers) {
-    try {
-      await supabase.rpc('add_cloud_member_by_email', { target_business_id: workspaceId, member_email: email });
-      lines.push(`${email}: added`);
-    } catch (error) {
-      lines.push(`${email}: ${error instanceof Error ? error.message : 'failed'}`);
-    }
+    const { error } = await supabase.rpc('add_cloud_member_by_email', { target_business_id: workspaceId, member_email: email });
+    lines.push(error ? `${email}: ${error.message}` : `${email}: added`);
   }
   const report = lines.join('\n');
   await setSetting('cloud_member_sync_result', report);
