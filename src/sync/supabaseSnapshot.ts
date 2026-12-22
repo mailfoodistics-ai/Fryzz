@@ -208,15 +208,16 @@ export async function restoreLatestCloudSnapshot(): Promise<{ tables: number; ro
  * The upload sends this phone's copy to the cloud. This pull brings the newest
  * copy of every phone back down, so the phones meet at the same page.
  */
-const SHARED_TABLES = [
-  'businesses',
-  'gst_settings',
-  'business_settings',
-  'categories',
-  'menu_items',
-  'item_variants',
-  'add_ons',
+/** Every table the owner and the manager must see the same way. */
+const SHARED_GROUPS = [
+  ['businesses', 'gst_settings', 'business_settings'],
+  ['categories', 'menu_items', 'item_variants', 'add_ons'],
+  ['customers', 'suppliers', 'ingredients', 'recipes', 'recipe_items'],
+  ['employees', 'attendance', 'salary_records', 'expense_categories', 'expenses'],
+  ['purchases', 'purchase_items', 'inventory_movements'],
+  ['orders', 'order_items', 'payments', 'order_events', 'order_item_additions', 'invoices'],
 ] as const;
+const SHARED_TABLES = SHARED_GROUPS.flat() as unknown as string[];
 const SHARED_FILTER = SHARED_TABLES.map((name) => `'${name}'`).join(', ');
 
 /** Tables with an updated_at column: the newer edit wins. */
@@ -246,19 +247,27 @@ async function resolveCloudWorkspace(): Promise<{ workspaceId: string; business:
 
 type SharedChunk = { table_name: string; rows: Record<string, unknown>[] };
 
+const CHUNK_PAGE = 500;
+
 async function downloadSharedTables(runIds: string[]): Promise<Record<string, Record<string, unknown>[]>> {
   const tables: Record<string, Record<string, unknown>[]> = {};
   for (const runId of runIds) {
-    const { data, error } = await supabase
-      .from('cloud_snapshot_chunks')
-      .select('table_name,rows')
-      .eq('run_id', runId)
-      .in('table_name', SHARED_TABLES as unknown as string[])
-      .order('chunk_index', { ascending: true });
-    if (error) throw new SnapshotSetupError(`Could not download the shop data: ${error.message}`);
-    for (const chunk of (data ?? []) as SharedChunk[]) {
-      if (!tables[chunk.table_name]) tables[chunk.table_name] = [];
-      tables[chunk.table_name].push(...chunk.rows);
+    // Sales grow every day, so read the chunks page by page.
+    for (let from = 0; ; from += CHUNK_PAGE) {
+      const { data, error } = await supabase
+        .from('cloud_snapshot_chunks')
+        .select('table_name,rows')
+        .eq('run_id', runId)
+        .in('table_name', SHARED_TABLES)
+        .order('chunk_index', { ascending: true })
+        .range(from, from + CHUNK_PAGE - 1);
+      if (error) throw new SnapshotSetupError(`Could not download the shop data: ${error.message}`);
+      const page = (data ?? []) as SharedChunk[];
+      for (const chunk of page) {
+        if (!tables[chunk.table_name]) tables[chunk.table_name] = [];
+        tables[chunk.table_name].push(...chunk.rows);
+      }
+      if (page.length < CHUNK_PAGE) break;
     }
   }
   return tables;
@@ -279,6 +288,25 @@ async function applySharedRow(
     (name) => !(table === 'gst_settings' && name === 'next_invoice_no'),
   );
   if (!columns.length) return false;
+
+  // Two phones can print token 5 on the same day. The token stays unique per
+  // day on this phone, so a pulled order with a taken token takes the next free
+  // number instead of pushing out the local order.
+  if (table === 'orders') {
+    const businessDate = String(row.business_date ?? '');
+    const tokenNo = Number(row.token_no ?? 0);
+    const clash = await first<{ id: string }>(
+      'SELECT id FROM orders WHERE business_date = ? AND token_no = ?',
+      [businessDate, tokenNo],
+    );
+    if (clash && clash.id !== String(row.id ?? '')) {
+      const top = await first<{ t: number | null }>(
+        'SELECT MAX(token_no) AS t FROM orders WHERE business_date = ?',
+        [businessDate],
+      );
+      row = { ...row, token_no: Math.min(999, (top?.t ?? 0) + 1) };
+    }
+  }
   if (table === 'business_settings') {
     const key = String(row.key ?? '');
     if (!key || PHONE_ONLY_SETTINGS.includes(key)) return false;
@@ -361,14 +389,11 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
   let rows = 0;
   await transaction(async () => {
     // Shop details and GST first, then the menu, so items always find their shop.
-    for (const table of ['businesses', 'gst_settings', 'business_settings'] as const) {
-      for (const row of tables[table] ?? []) {
-        if (await applySharedRow(table, row, business.id)) rows += 1;
-      }
-    }
-    for (const table of ['categories', 'menu_items', 'item_variants', 'add_ons'] as const) {
-      for (const row of tables[table] ?? []) {
-        if (await applySharedRow(table, row, business.id)) rows += 1;
+    for (const group of SHARED_GROUPS) {
+      for (const table of group) {
+        for (const row of tables[table] ?? []) {
+          if (await applySharedRow(table, row, business.id)) rows += 1;
+        }
       }
     }
     await run('UPDATE businesses SET name = COALESCE(NULLIF(name, \'\'), ?) WHERE id = ?', [business.name, business.id]);

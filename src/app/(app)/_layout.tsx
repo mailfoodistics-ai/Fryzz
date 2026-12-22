@@ -6,7 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pop } from '@/components/motion';
-import { checkForUpdate, getUpdateSettings } from '@/data/appUpdates';
+import { useUpdateCheck } from '@/data/useUpdateCheck';
 import { getSetting, setSetting } from '@/data/settings';
 import { pullSharedData, sharedPullDue } from '@/sync/supabaseSnapshot';
 import { useSync } from '@/state/sync';
@@ -134,34 +134,16 @@ function SyncBridge() {
 }
 
 /**
- * Checks the update link once every 6 hours. When a newer build exists, a small
- * bar shows at the top. Nothing downloads until the user taps the bar.
+ * Asks the update link for a new release every two minutes. When a newer build
+ * exists, a small bar shows at the top. Nothing downloads until the user taps
+ * the bar. Home uses the same check, so both stay in step.
  */
 function UpdateBanner() {
   const { colors } = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const [version, setVersion] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const settings = await getUpdateSettings();
-      if (!settings.manifestUrl || settings.autoCheck === false) return;
-      const checkedAt = await getSetting<string | null>('update_checked_at', null);
-      if (checkedAt && Date.now() - new Date(checkedAt).getTime() < 6 * 60 * 60 * 1000) return;
-      try {
-        const result = await checkForUpdate();
-        await setSetting('update_checked_at', new Date().toISOString());
-        if (active && result.hasUpdate) setVersion(result.latest.version);
-      } catch {
-        // Offline or no link yet. Try again on the next open.
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
+  const updateCheck = useUpdateCheck();
+  const version = updateCheck.data?.hasUpdate ? updateCheck.data.latest.version : null;
 
   if (!version) return null;
   return (

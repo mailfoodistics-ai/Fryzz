@@ -8,7 +8,8 @@ import { FadeIn } from '@/components/motion';
 import { Badge, Card, Screen, SectionTitle, Txt } from '@/components/ui';
 import { activeOrders } from '@/data/orders';
 import { getBusiness, getGstSettings } from '@/data/settings';
-import { checkForUpdate, downloadAndInstallUpdate, formatBytes, getUpdateSettings, prepareUpdateDownload } from '@/data/appUpdates';
+import { downloadAndInstallUpdate, formatBytes, prepareUpdateDownload } from '@/data/appUpdates';
+import { useUpdateCheck } from '@/data/useUpdateCheck';
 import { istDate, istTime, prettyDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
@@ -41,14 +42,14 @@ export default function HomeScreen() {
   const business = useQuery({ queryKey: ['business'], queryFn: getBusiness });
   const gst = useQuery({ queryKey: ['gst'], queryFn: getGstSettings });
   const active = useQuery({ queryKey: ['activeOrders'], queryFn: activeOrders });
-  const updateSettings = useQuery({ queryKey: ['updateSettings'], queryFn: getUpdateSettings });
-  const updateCheck = useQuery({
-    queryKey: ['updateCheck'],
-    queryFn: checkForUpdate,
-    enabled: !!updateSettings.data?.manifestUrl && (updateSettings.data?.autoCheck ?? true) && syncState.online,
-    staleTime: 30 * 60 * 1000,
-    retry: false,
-  });
+  // Asked again every two minutes, so a new release shows while Home is open.
+  const updateCheck = useUpdateCheck();
+
+  // A newer release must open the popup again, even if an older one was closed.
+  const latestRelease = updateCheck.data?.latest.version ?? null;
+  useEffect(() => {
+    if (latestRelease) setUpdateDismissed(false);
+  }, [latestRelease]);
 
   // Find the direct download link as soon as an update is known, so the file
   // starts at once when the user taps Update now.
