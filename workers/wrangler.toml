@@ -1,0 +1,17 @@
+name = "fryz-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# D1 database binding. Create it with:
+#   npx wrangler d1 create fryz-db
+# then paste the database_id below and run:
+#   npx wrangler d1 execute fryz-db --file=schema.sql --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "fryz-db"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+
+[vars]
+# Set with: npx wrangler secret put SETUP_KEY
+# Setup key protects device registration.
+PUBLIC_BASE_URL = "https://fryz-api.yourname.workers.dev"

@@ -1,0 +1,349 @@
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+import { all, first, nowIso, run } from '@/db/client';
+import { hashPin, randomSalt, uuid } from '@/lib/ids';
+import { ADMIN_PERMISSIONS, MANAGER_PERMISSIONS } from '@/lib/permissions';
+import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { getSetting, requireBusiness, setSetting } from './settings';
+
+export type UserRow = {
+  id: string;
+  business_id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  role: 'admin' | 'manager';
+  pin_hash: string;
+  pin_salt: string;
+  active: number;
+  created_at: string;
+  updated_at: string;
+  last_login_at: string | null;
+};
+
+export type AuthUser = {
+  id: string;
+  name: string;
+  email: string | null;
+  role: 'admin' | 'manager';
+  businessId: string;
+  permissions: string[];
+};
+
+export type PublicUser = Omit<UserRow, 'pin_hash' | 'pin_salt'>;
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function validateAccount(input: { email: string; password: string }): void {
+  if (!EMAIL_RE.test(normalizeEmail(input.email))) throw new Error('Enter a valid email address.');
+  if (input.password.length < 6) throw new Error('Password must be at least 6 characters.');
+}
+
+export async function listUsers(): Promise<PublicUser[]> {
+  return all('SELECT id, business_id, name, email, phone, role, active, created_at, updated_at, last_login_at FROM users ORDER BY role DESC, created_at');
+}
+
+export async function countUsers(): Promise<number> {
+  const row = await first<{ n: number }>('SELECT COUNT(*) AS n FROM users');
+  return row?.n ?? 0;
+}
+
+/**
+ * Adds a cloud account with this email to the owner's workspace. Best effort:
+ * it needs an owner cloud session and a linked workspace.
+ */
+async function linkCloudMember(email: string): Promise<string | null> {
+  const businessId = await getSetting<string | null>('supabase_business_id', null);
+  if (!businessId) return 'No cloud workspace is linked yet. Sign in on Sync, then add this manager again to share the workspace.';
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) return 'The owner is not signed in to the cloud. Sign in on Sync, then add this manager again.';
+  const { error } = await supabase.rpc('add_cloud_member_by_email', { target_business_id: businessId, member_email: email });
+  if (error) return error.message;
+  return null;
+}
+
+export type CreateUserResult = { id: string; notice: string | null; warning: string | null };
+
+/**
+ * Creates a local account row. The password is stored as a salted hash so the
+ * device can log in offline. When Supabase is configured, the same email and
+ * password also create a Supabase Auth account, and the owner's workspace
+ * shares it. Supabase sends a verification email to the new manager.
+ */
+export async function createUser(input: {
+  businessId: string;
+  name: string;
+  email: string;
+  password: string;
+  role: 'admin' | 'manager';
+  phone?: string | null;
+  signUpCloud?: boolean;
+}): Promise<CreateUserResult> {
+  validateAccount({ email: input.email, password: input.password });
+  const email = normalizeEmail(input.email);
+  const existing = await first<{ id: string }>('SELECT id FROM users WHERE lower(email) = ? AND active = 1', [email]);
+  if (existing) throw new Error('An account with this email already exists.');
+
+  let notice: string | null = null;
+  let warning: string | null = null;
+
+  if (input.signUpCloud && isSupabaseConfigured()) {
+    const cloud = await cloudSignUpAccount(email, input.password);
+    notice = cloud.existing
+      ? `Supabase already had an account for ${email}.`
+      : cloud.needsVerification
+        ? `Supabase sent a verification email to ${email}. The manager must verify it before they can log in.`
+        : `Supabase account created for ${email}.`;
+    warning = await linkCloudMember(email);
+  }
+
+  const salt = randomSalt();
+  const hash = await hashPin(input.password, salt);
+  const id = uuid();
+  const now = nowIso();
+  await run(
+    `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
+    [id, input.businessId, input.name, email, input.phone ?? null, input.role, hash, salt, now, now],
+  );
+  await run(
+    `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
+    [uuid(), input.businessId, input.role, now],
+  );
+  return { id, notice, warning };
+}
+
+async function finishSignIn(user: UserRow): Promise<AuthUser> {
+  await run('UPDATE users SET last_login_at = ? WHERE id = ?', [nowIso(), user.id]);
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    businessId: user.business_id,
+    permissions: await effectivePermissions(user.id, user.role),
+  };
+}
+
+/**
+ * Signs in with email and password. Uses Supabase auth when keys are set, then
+ * maps the cloud user to the local cart account by email. Without keys it falls
+ * back to the local password hash so the cart still opens offline.
+ */
+export async function authenticateByEmail(emailInput: string, password: string): Promise<AuthUser> {
+  const email = normalizeEmail(emailInput);
+  if (!EMAIL_RE.test(email)) throw new Error('Enter a valid email address.');
+
+  let cloudProblem: string | null = null;
+  if (isSupabaseConfigured()) {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (!error) {
+      const cloudEmail = normalizeEmail(data.user?.email ?? email);
+      let user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [cloudEmail]);
+      if (!user) {
+        // New phone: pull the latest cloud backup, then look for the account again.
+        const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
+        if ((local?.n ?? 0) === 0) {
+          try {
+            const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
+            await restoreLatestCloudSnapshot();
+            user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [cloudEmail]);
+          } catch {
+            // The error below explains what is missing.
+          }
+        }
+      }
+      if (!user) throw new Error('No cart account is linked to this email on this phone, and no cloud backup was found.');
+      return finishSignIn(user);
+    }
+    cloudProblem = error.message;
+  }
+
+  // Local password check. It keeps the cart usable when the cloud sign-in fails
+  // (no internet, or the cloud account is not verified yet). Sync explains what
+  // is still missing.
+  const user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [email]);
+  if (!user) throw new Error('No cart account is linked to this email.');
+  const hash = await hashPin(password, user.pin_salt);
+  if (hash !== user.pin_hash) throw new Error(cloudProblem ?? 'Email or password is wrong.');
+  return finishSignIn(user);
+}
+
+export async function effectivePermissions(userId: string, role: 'admin' | 'manager'): Promise<string[]> {
+  if (role === 'admin') return ADMIN_PERMISSIONS;
+  const overrides = await all<{ permission_key: string; allowed: number }>(
+    'SELECT permission_key, allowed FROM permissions WHERE user_id = ?',
+    [userId],
+  );
+  const map = new Map(overrides.map((row) => [row.permission_key, row.allowed === 1]));
+  return MANAGER_PERMISSIONS.filter((key) => map.get(key) ?? true).concat(
+    overrides.filter((row) => row.allowed === 1 && !MANAGER_PERMISSIONS.includes(row.permission_key)).map((row) => row.permission_key),
+  );
+}
+
+export async function managerPermissionState(userId: string): Promise<Record<string, boolean>> {
+  const overrides = await all<{ permission_key: string; allowed: number }>(
+    'SELECT permission_key, allowed FROM permissions WHERE user_id = ?',
+    [userId],
+  );
+  const state: Record<string, boolean> = {};
+  for (const key of MANAGER_PERMISSIONS) state[key] = true;
+  for (const row of overrides) state[row.permission_key] = row.allowed === 1;
+  return state;
+}
+
+export async function setPermission(userId: string, key: string, allowed: boolean): Promise<void> {
+  const business = await requireBusiness();
+  await run(
+    `INSERT INTO permissions (id, business_id, user_id, permission_key, allowed, updated_at)
+     VALUES (?,?,?,?,?,?)
+     ON CONFLICT(user_id, permission_key) DO UPDATE SET allowed=excluded.allowed, updated_at=excluded.updated_at`,
+    [uuid(), business.id, userId, key, allowed ? 1 : 0, nowIso()],
+  );
+}
+
+/**
+ * Deletes an account from the local database, its permission overrides, and the
+ * cloud workspace. The Supabase Auth account itself stays; only a server key can
+ * delete it, and only the app's public key is present here.
+ */
+export async function deleteUser(userId: string): Promise<{ warning: string | null }> {
+  const user = await first<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!user) throw new Error('Account not found.');
+  if (user.role === 'admin') {
+    const admins = await first<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1");
+    if ((admins?.n ?? 0) <= 1) throw new Error('You cannot delete the only owner account.');
+  }
+
+  let warning: string | null = null;
+  if (user.email && isSupabaseConfigured()) {
+    try {
+      const businessId = await getSetting<string | null>('supabase_business_id', null);
+      const { data } = await supabase.auth.getSession();
+      if (!businessId || !data.session) {
+        warning = 'Cloud workspace not updated: the owner is not signed in to the cloud on this device.';
+      } else {
+        const { error } = await supabase.rpc('remove_cloud_member_by_email', {
+          target_business_id: businessId,
+          member_email: user.email,
+        });
+        if (error) warning = `Cloud workspace not updated: ${error.message}`;
+      }
+    } catch (e) {
+      warning = `Cloud workspace not updated: ${e instanceof Error ? e.message : 'unknown error'}`;
+    }
+  }
+
+  await run('DELETE FROM permissions WHERE user_id = ?', [userId]);
+  await run('DELETE FROM users WHERE id = ?', [userId]);
+  return { warning };
+}
+
+export async function changePassword(userId: string, password: string): Promise<void> {
+  if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+  const salt = randomSalt();
+  const hash = await hashPin(password, salt);
+  await run('UPDATE users SET pin_hash=?, pin_salt=?, updated_at=? WHERE id=?', [hash, salt, nowIso(), userId]);
+}
+
+const SESSION_KEY = 'auth_session';
+
+/** Saves the signed-in account so this phone stays logged in after a restart. */
+export async function saveSession(user: AuthUser): Promise<void> {
+  try {
+    await setSetting(SESSION_KEY, user);
+  } catch {
+    // No business row yet. The next sign-in saves it.
+  }
+}
+
+/** Reads the saved account. Returns null when it is gone or deactivated. */
+export async function restoreSession(): Promise<AuthUser | null> {
+  const saved = await getSetting<AuthUser | null>(SESSION_KEY, null);
+  if (!saved?.id) return null;
+  const user = await first<UserRow>('SELECT * FROM users WHERE id = ? AND active = 1', [saved.id]);
+  if (!user) {
+    await clearSession();
+    return null;
+  }
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    businessId: user.business_id,
+    permissions: await effectivePermissions(user.id, user.role),
+  };
+}
+
+/** Forgets the saved account on sign-out. */
+export async function clearSession(): Promise<void> {
+  try {
+    await setSetting(SESSION_KEY, null);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
+export async function signOutCloud(): Promise<void> {
+  if (isSupabaseConfigured()) {
+    await supabase.auth.signOut();
+  }
+}
+
+export type DeviceRow = {
+  id: string;
+  business_id: string;
+  name: string;
+  platform: string | null;
+  model: string | null;
+  last_sync_at: string | null;
+  created_at: string;
+};
+
+export async function registerDevice(): Promise<DeviceRow> {
+  const business = await requireBusiness();
+  const existing = await first<DeviceRow>('SELECT * FROM devices WHERE business_id = ? ORDER BY created_at LIMIT 1', [business.id]);
+  if (existing) {
+    await setSetting('device_id', existing.id);
+    return existing;
+  }
+  const deviceName = Constants.deviceName ?? `${Platform.OS === 'android' ? 'Android' : 'Device'}`;
+  const id = uuid();
+  await run('INSERT INTO devices (id, business_id, name, platform, model, created_at) VALUES (?,?,?,?,?,?)', [
+    id,
+    business.id,
+    deviceName,
+    Platform.OS,
+    'local',
+    nowIso(),
+  ]);
+  await setSetting('device_id', id);
+  const slot = await nextDeviceSlot(business.id);
+  await setSetting('device_slot', slot);
+  return (await first<DeviceRow>('SELECT * FROM devices WHERE id = ?', [id]))!;
+}
+
+export async function getDeviceId(): Promise<string> {
+  const stored = await getSetting<string | null>('device_id', null);
+  if (stored) return stored;
+  const device = await registerDevice();
+  return device.id;
+}
+
+export async function getDeviceSlot(): Promise<number> {
+  return getSetting<number>('device_slot', 0);
+}
+
+async function nextDeviceSlot(businessId: string): Promise<number> {
+  const row = await first<{ n: number }>('SELECT COUNT(*) AS n FROM devices WHERE business_id = ?', [businessId]);
+  return row?.n ?? 0;
+}
+
+export async function listDevices(): Promise<DeviceRow[]> {
+  return all('SELECT * FROM devices ORDER BY created_at');
+}

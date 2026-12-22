@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FRYZ — Billing for fries carts</title>
+<meta name="description" content="FRYZ is a fast billing and token app for fries carts. Take orders, print tokens, track stock and see your sales." />
+<style>
+  :root {
+    --bg: #F7F6F2;
+    --card: #FFFFFF;
+    --text: #202321;
+    --muted: #747872;
+    --brand: #E5A13A;
+    --brand-dark: #B97920;
+    --dark: #171918;
+    --dark-card: #222522;
+    --border: #E3E1DA;
+    --success: #27845B;
+    --radius: 22px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.55;
+    overflow-x: hidden;
+  }
+  a { color: inherit; text-decoration: none; }
+  .wrap { width: min(1120px, 92vw); margin: 0 auto; }
+
+  /* Backdrop colour blobs */
+  .blobs { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+  .blob { position: absolute; border-radius: 50%; filter: blur(70px); opacity: .5; }
+  .blob.b1 { width: 420px; height: 420px; background: #F3C579; top: -120px; left: -100px; animation: drift 16s ease-in-out infinite; }
+  .blob.b2 { width: 360px; height: 360px; background: #CFE6D6; top: 35%; right: -120px; animation: drift 21s ease-in-out infinite reverse; }
+  .blob.b3 { width: 300px; height: 300px; background: #F0E2C2; bottom: -90px; left: 25%; animation: drift 19s ease-in-out infinite; }
+  @keyframes drift {
+    0%, 100% { transform: translate(0, 0) scale(1); }
+    33% { transform: translate(40px, 30px) scale(1.08); }
+    66% { transform: translate(-30px, 20px) scale(.95); }
+  }
+
+  /* Nav */
+  header.nav {
+    position: sticky; top: 0; z-index: 20;
+    backdrop-filter: blur(12px);
+    background: rgba(247, 246, 242, .82);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav-inner { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: .12em; font-size: 18px; }
+  .logo-badge {
+    width: 38px; height: 38px; border-radius: 13px; background: var(--brand);
+    display: grid; place-items: center; font-size: 19px; color: #202321;
+    box-shadow: 0 8px 20px rgba(229, 161, 58, .35);
+    animation: bob 3.2s ease-in-out infinite;
+  }
+  @keyframes bob { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-4px) rotate(3deg); } }
+  .nav-links { display: flex; gap: 22px; font-size: 14px; color: var(--muted); }
+  .nav-links a:hover { color: var(--text); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; justify-content: center;
+    padding: 12px 20px; border-radius: 999px; font-weight: 700; font-size: 14px;
+    background: var(--brand); color: #202321; border: 0; cursor: pointer;
+    box-shadow: 0 10px 24px rgba(229, 161, 58, .35);
+    transition: transform .2s ease, box-shadow .2s ease, background .2s ease;
+  }
+  .btn:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(229, 161, 58, .45); }
+  .btn.dark { background: var(--dark); color: #F7F4EC; box-shadow: 0 10px 24px rgba(23, 25, 24, .25); }
+  .btn.ghost { background: transparent; box-shadow: none; border: 1px solid var(--border); color: var(--text); }
+  .nav .btn { padding: 10px 16px; }
+
+  /* Hero */
+  .hero { padding: 70px 0 40px; display: grid; grid-template-columns: 1.05fr .95fr; gap: 48px; align-items: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;
+    padding: 6px 12px; border-radius: 999px; background: #FFFFFF; border: 1px solid var(--border);
+    color: var(--muted); letter-spacing: .02em;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); animation: pulse 1.8s ease-out infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(39,132,91,.5); } 70% { box-shadow: 0 0 0 9px rgba(39,132,91,0); } 100% { box-shadow: 0 0 0 0 rgba(39,132,91,0); } }
+  h1 { font-size: clamp(38px, 6vw, 66px); line-height: 1.02; letter-spacing: -.03em; margin: 18px 0 14px; font-weight: 800; }
+  .word { display: inline-flex; }
+  .word span { display: inline-block; animation: pop .6s cubic-bezier(.2, 1.4, .4, 1) both; }
+  .word span:nth-child(1) { animation-delay: .05s; }
+  .word span:nth-child(2) { animation-delay: .15s; }
+  .word span:nth-child(3) { animation-delay: .25s; }
+  .word span:nth-child(4) { animation-delay: .35s; }
+  @keyframes pop { from { opacity: 0; transform: translateY(18px) scale(.8); } to { opacity: 1; transform: none; } }
+  .hero p.lead { font-size: 18px; color: var(--muted); max-width: 520px; margin: 0 0 28px; }
+  .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+  .hero-note { margin-top: 22px; display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .tick { color: var(--success); font-weight: 800; margin-right: 6px; }
+
+  /* Phone mock */
+  .phone-stage { position: relative; display: grid; place-items: center; min-height: 520px; }
+  .phone {
+    width: 280px; border-radius: 40px; background: var(--dark); padding: 12px;
+    box-shadow: 0 40px 80px rgba(23, 25, 24, .35);
+    transform: rotate(3deg); animation: float 6s ease-in-out infinite;
+  }
+  @keyframes float { 0%, 100% { transform: rotate(3deg) translateY(0); } 50% { transform: rotate(2deg) translateY(-12px); } }
+  .phone-screen { border-radius: 30px; background: var(--bg); overflow: hidden; height: 500px; position: relative; }
+  .phone-top { padding: 18px 16px 12px; background: var(--dark); color: #F7F4EC; }
+  .phone-top small { opacity: .65; font-size: 11px; }
+  .phone-top strong { display: block; font-size: 17px; }
+  .tile { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 12px; margin: 10px 12px; }
+  .tile .row { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; }
+  .tile .row b { font-variant-numeric: tabular-nums; }
+  .tile.total { background: var(--brand); border-color: var(--brand); }
+  .ticket {
+    margin: 10px 12px; background: #FFFFFF; border: 1px dashed var(--border);
+    border-radius: 12px; padding: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px;
+    overflow: hidden; height: 140px; position: relative;
+  }
+  .ticket .line { white-space: pre; opacity: 0; animation: printline 6s linear infinite; }
+  .ticket .line:nth-child(1) { animation-delay: 0s; }
+  .ticket .line:nth-child(2) { animation-delay: .35s; }
+  .ticket .line:nth-child(3) { animation-delay: .7s; }
+  .ticket .line:nth-child(4) { animation-delay: 1.05s; }
+  .ticket .line:nth-child(5) { animation-delay: 1.4s; }
+  .ticket .line:nth-child(6) { animation-delay: 1.75s; }
+  @keyframes printline { 0%, 4% { opacity: 0; transform: translateY(6px); } 8%, 78% { opacity: 1; transform: none; } 86%, 100% { opacity: 0; } }
+  .chip-float {
+    position: absolute; background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 10px 14px; font-size: 12px; font-weight: 600;
+    box-shadow: 0 18px 36px rgba(23, 25, 24, .14); display: flex; align-items: center; gap: 8px;
+  }
+  .chip-float.one { top: 42px; left: 0; animation: float2 5s ease-in-out infinite; }
+  .chip-float.two { bottom: 56px; right: 0; animation: float2 7s ease-in-out infinite reverse; }
+  .chip-float .ic { width: 26px; height: 26px; border-radius: 9px; background: #F6E7C8; display: grid; place-items: center; }
+  @keyframes float2 { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+
+  /* Marquee */
+  .marquee { margin: 26px 0 0; padding: 14px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); overflow: hidden; }
+  .marquee-track { display: flex; gap: 46px; white-space: nowrap; width: max-content; animation: slide 26s linear infinite; font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  @keyframes slide { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+  /* Sections */
+  section { padding: 84px 0; }
+  .kicker { font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--brand-dark); }
+  h2 { font-size: clamp(28px, 4vw, 42px); letter-spacing: -.02em; line-height: 1.1; margin: 10px 0 12px; font-weight: 800; }
+  .sub { color: var(--muted); max-width: 620px; margin: 0 auto; }
+  .center { text-align: center; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 42px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 24px; transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
+  }
+  .card:hover { transform: translateY(-6px); box-shadow: 0 24px 48px rgba(23, 25, 24, .1); border-color: #D9D2C2; }
+  .card .ic {
+    width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center;
+    background: #F6E7C8; font-size: 22px; margin-bottom: 16px;
+  }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14px; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 42px; counter-reset: step; }
+  .step { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 26px; position: relative; }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    width: 34px; height: 34px; border-radius: 50%; background: var(--brand); color: #202321;
+    display: grid; place-items: center; font-weight: 800; margin-bottom: 14px;
+  }
+  .step h3 { margin: 0 0 6px; font-size: 17px; }
+  .step p { margin: 0; color: var(--muted); font-size: 14px; }
+
+  /* Stats */
+  .stats { background: var(--dark); color: #F7F4EC; border-radius: 34px; padding: 54px 40px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; text-align: center; }
+  .stat b { display: block; font-size: clamp(30px, 4vw, 46px); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: 13px; color: #B9BDB4; }
+
+  /* Get app */
+  .get { display: grid; grid-template-columns: 1.1fr .9fr; gap: 34px; align-items: center; }
+  .get-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 30px; }
+  .get-card ol { margin: 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+  .get-card li { margin-bottom: 10px; }
+  .get-card code { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px; font-size: 12px; color: var(--brand-dark); }
+
+  footer { padding: 34px 0 50px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+
+  /* Scroll reveal */
+  .reveal { opacity: 0; transform: translateY(26px); transition: opacity .7s ease, transform .7s cubic-bezier(.2, .8, .2, 1); }
+  .reveal.in { opacity: 1; transform: none; }
+
+  @media (max-width: 940px) {
+    .hero { grid-template-columns: 1fr; padding-top: 40px; }
+    .phone-stage { min-height: 460px; }
+    .grid, .steps { grid-template-columns: 1fr 1fr; }
+    .stats { grid-template-columns: 1fr 1fr; padding: 36px 22px; }
+    .get { grid-template-columns: 1fr; }
+    .nav-links { display: none; }
+  }
+  @media (max-width: 620px) {
+    .grid, .steps { grid-template-columns: 1fr; }
+    section { padding: 60px 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    .reveal { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="blobs" aria-hidden="true">
+  <div class="blob b1"></div>
+  <div class="blob b2"></div>
+  <div class="blob b3"></div>
+</div>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <div class="logo"><span class="logo-badge">🍟</span> FRYZ</div>
+    <nav class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#printer">Printer</a>
+      <a href="#get">Get the app</a>
+    </nav>
+    <a class="btn" href="#get">Get FRYZ</a>
+  </div>
+</header>
+
+<main>
+  <section class="hero wrap" style="padding-bottom: 30px;">
+    <div>
+      <span class="pill"><span class="dot"></span> Works offline. Syncs when online.</span>
+      <h1>Billing for your fries cart, <span class="word"><span>F</span><span>R</span><span>Y</span><span>Z</span></span> fast.</h1>
+      <p class="lead">Take orders, print tokens and bills, track stock, and see your sales. One simple app for the whole cart.</p>
+      <div class="hero-actions">
+        <a class="btn" data-download href="#get">Download the app</a>
+        <a class="btn ghost" href="#features">See features</a>
+      </div>
+      <div class="hero-note">
+        <span><span class="tick">✓</span>No internet needed</span>
+        <span><span class="tick">✓</span>Bluetooth printer support</span>
+        <span><span class="tick">✓</span>Cloud backup and login</span>
+      </div>
+    </div>
+    <div class="phone-stage">
+      <div class="chip-float one"><span class="ic">🧾</span> Token #42 printed</div>
+      <div class="phone" aria-hidden="true">
+        <div class="phone-screen">
+          <div class="phone-top">
+            <small>FRYZ Cart</small>
+            <strong>Good evening, Raj</strong>
+          </div>
+          <div class="tile">
+            <div class="row"><span>Masala Fries × 2</span><b>₹160</b></div>
+            <div class="row"><span>Cheese Dip × 1</span><b>₹40</b></div>
+            <div class="row"><span>Peri Peri Fries × 1</span><b>₹90</b></div>
+          </div>
+          <div class="tile total">
+            <div class="row" style="font-weight:800;"><span>Total</span><b>₹290</b></div>
+          </div>
+          <div class="ticket">
+            <div class="line">     ** FRYZ CART **      </div>
+            <div class="line">TOKEN  #42               </div>
+            <div class="line">-------------------------</div>
+            <div class="line">Masala Fries   x2   160   </div>
+            <div class="line">Cheese Dip     x1    40   </div>
+            <div class="line">TOTAL              290   </div>
+          </div>
+        </div>
+      </div>
+      <div class="chip-float two"><span class="ic">☁️</span> Backup done at 5 AM</div>
+    </div>
+  </section>
+
+  <div class="marquee" aria-hidden="true">
+    <div class="marquee-track">
+      <span>Fast billing</span><span>•</span><span>Token printing</span><span>•</span><span>Stock ledger</span><span>•</span><span>Expenses</span><span>•</span><span>Suppliers</span><span>•</span><span>Employees</span><span>•</span><span>Customers</span><span>•</span><span>Reports</span><span>•</span>
+      <span>Fast billing</span><span>•</span><span>Token printing</span><span>•</span><span>Stock ledger</span><span>•</span><span>Expenses</span><span>•</span><span>Suppliers</span><span>•</span><span>Employees</span><span>•</span><span>Customers</span><span>•</span><span>Reports</span><span>•</span>
+    </div>
+  </div>
+
+  <section id="features" class="wrap">
+    <div class="center reveal">
+      <div class="kicker">Everything the cart needs</div>
+      <h2>Run the counter from one app</h2>
+      <p class="sub">No training needed. Tap an item, take payment, print the token. The rest is kept safe on the phone.</p>
+    </div>
+    <div class="grid">
+      <article class="card reveal"><div class="ic">⚡</div><h3>Fast billing</h3><p>Build a bill in seconds. Pick items, add a discount, choose cash or UPI.</p></article>
+      <article class="card reveal"><div class="ic">🧾</div><h3>Tokens and bills</h3><p>Print a token for pay-at-end orders. Reprint a bill with the same invoice number.</p></article>
+      <article class="card reveal"><div class="ic">🖨️</div><h3>Bluetooth printing</h3><p>Works with SEZNIK DEV and other 58 mm and 80 mm ESC/POS printers. Paper size is set for you.</p></article>
+      <article class="card reveal"><div class="ic">📦</div><h3>Stock and recipes</h3><p>Stock goes down when a sale is made. Add purchases and see what is left.</p></article>
+      <article class="card reveal"><div class="ic">👥</div><h3>People and pay</h3><p>Managers with their own login. Suppliers, employees and customers in one place.</p></article>
+      <article class="card reveal"><div class="ic">📊</div><h3>Reports that help</h3><p>See sales by hour, top items, expenses and profit for the day or the month.</p></article>
+      <article class="card reveal"><div class="ic">☁️</div><h3>Cloud backup</h3><p>Sales sync to Supabase. Log in on a new phone and your cart comes back.</p></article>
+      <article class="card reveal"><div class="ic">📶</div><h3>Works offline</h3><p>Rush hour with no network? The cart keeps billing. Sync catches up later.</p></article>
+      <article class="card reveal"><div class="ic">🔒</div><h3>Owner control</h3><p>The owner adds managers and sets what each manager can do.</p></article>
+    </div>
+  </section>
+
+  <section id="how" class="wrap">
+    <div class="center reveal">
+      <div class="kicker">How it works</div>
+      <h2>Three steps to start</h2>
+    </div>
+    <div class="steps">
+      <div class="step reveal"><h3>Create your cart</h3><p>Add the cart name and owner email. This takes one minute.</p></div>
+      <div class="step reveal"><h3>Add menu and printer</h3><p>Add your fries and prices. Pair the Bluetooth printer and run a test print.</p></div>
+      <div class="step reveal"><h3>Start billing</h3><p>Take orders, print tokens, and watch stock and sales update by themselves.</p></div>
+    </div>
+  </section>
+
+  <section id="printer" class="wrap" style="padding-top: 0;">
+    <div class="stats reveal">
+      <div class="stat"><b data-count="58">0</b><span>mm and 80 mm paper</span></div>
+      <div class="stat"><b data-count="9">0</b><span>sections in one app</span></div>
+      <div class="stat"><b data-count="0">0</b><span>internet needed to bill</span></div>
+      <div class="stat"><b data-count="1">0</b><span>tap to reprint</span></div>
+    </div>
+  </section>
+
+  <section id="get" class="wrap" style="padding-top: 0;">
+    <div class="get">
+      <div class="reveal">
+        <div class="kicker">Get the app</div>
+        <h2>Put FRYZ on your phone</h2>
+        <p class="sub" style="margin-left: 0;">FRYZ runs on Android. The app is small and keeps your sales on the phone. Your data stays when you update.</p>
+        <div class="hero-actions" style="margin-top: 22px;">
+          <a class="btn" data-download href="#steps-install">Download the latest APK</a>
+          <a class="btn ghost" href="#features">What is inside</a>
+        </div>
+      </div>
+      <div class="get-card reveal" id="steps-install">
+        <ol>
+          <li>Connect the phone to the computer with a USB cable.</li>
+          <li>Run <code>npm run update:phone</code> on the computer. It builds the app and installs it.</li>
+          <li>Open FRYZ on the phone. Sign in with your email and password.</li>
+          <li>Go to <b>More → Settings → Printer</b>. Tap <b>Scan printers</b>, pick your printer, and tap <b>Test print</b>.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div class="logo" style="font-size: 15px;"><span class="logo-badge" style="width: 30px; height: 30px; font-size: 15px; border-radius: 10px;">🍟</span> FRYZ</div>
+    <div>Billing for fries carts. Made for busy counters.</div>
+  </div>
+</footer>
+
+<script>
+  // Change this one line to your GitHub name and repository.
+  const REPO = 'mailfoodistics-ai/Fryzz';
+  document.querySelectorAll('[data-download]').forEach((link) => {
+    link.setAttribute('href', 'https://github.com/' + REPO + '/releases/latest');
+  });
+
+  // Reveal cards when they scroll into view.
+  const revealItems = document.querySelectorAll('.reveal');
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((entry, i) => {
+      if (entry.isIntersecting) {
+        entry.target.style.transitionDelay = (i * 60) + 'ms';
+        entry.target.classList.add('in');
+        io.unobserve(entry.target);
+      }
+    });
+  }, { threshold: 0.15 });
+  revealItems.forEach((el) => io.observe(el));
+
+  // Count up the numbers in the stats strip.
+  const counters = document.querySelectorAll('[data-count]');
+  const countObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      const el = entry.target;
+      const target = Number(el.getAttribute('data-count'));
+      if (target === 0) { countObserver.unobserve(el); return; }
+      const start = performance.now();
+      const run = (now) => {
+        const p = Math.min(1, (now - start) / 900);
+        el.textContent = String(Math.round(target * (1 - Math.pow(1 - p, 3))));
+        if (p < 1) requestAnimationFrame(run);
+      };
+      requestAnimationFrame(run);
+      countObserver.unobserve(el);
+    });
+  }, { threshold: 0.4 });
+  counters.forEach((el) => countObserver.observe(el));
+</script>
+</body>
+</html>

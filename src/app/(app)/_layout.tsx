@@ -1,0 +1,304 @@
+import { Ionicons } from '@expo/vector-icons';
+import NetInfo from '@react-native-community/netinfo';
+import { Redirect, Slot, Tabs, usePathname, useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { Pressable, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pop } from '@/components/motion';
+import { checkForUpdate, getUpdateSettings } from '@/data/appUpdates';
+import { getSetting, setSetting } from '@/data/settings';
+import { useSync } from '@/state/sync';
+import { useAuth } from '@/state/auth';
+import { useTheme } from '@/theme/ThemeContext';
+import { font, radius, spacing } from '@/theme/tokens';
+
+type IconName = React.ComponentProps<typeof Ionicons>['name'];
+
+/**
+ * Main navigation follows the daily cart workflow:
+ * Home -> Billing -> Live Orders -> Kitchen -> More.
+ * History and Inventory live inside More (and are linked from Home).
+ */
+const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName }[] = [
+  { name: 'home', title: 'Home', icon: 'home-outline', activeIcon: 'home' },
+  { name: 'billing', title: 'Billing', icon: 'add-circle-outline', activeIcon: 'add-circle' },
+  { name: 'orders', title: 'Live', icon: 'receipt-outline', activeIcon: 'receipt' },
+  { name: 'kitchen', title: 'Kitchen', icon: 'flame-outline', activeIcon: 'flame' },
+  { name: 'more', title: 'More', icon: 'menu-outline', activeIcon: 'menu' },
+];
+
+const HIDDEN_ROUTES = [
+  'history',
+  'inventory',
+  'expenses',
+  'purchases',
+  'suppliers',
+  'employees',
+  'customers',
+  'menu',
+  'recipes',
+  'dashboard',
+  'analytics',
+  'reports',
+  'settings',
+  'business',
+  'gst',
+  'printer',
+  'receipt-settings',
+  'permissions',
+  'staff',
+  'devices',
+  'audit',
+  'sync',
+  'updates',
+  'backup',
+  'order/[id]',
+  'recipe/[id]',
+  'employee/[id]',
+];
+
+/** Auto sync runs once a day, at or after 05:00, and only when something is waiting. */
+const AUTO_SYNC_HOUR = 5;
+const AUTO_SYNC_CHECK_MS = 5 * 60 * 1000;
+
+function SyncBridge() {
+  const setOnline = useSync((state) => state.setOnline);
+  const refresh = useSync((state) => state.refresh);
+  const sync = useSync((state) => state.sync);
+  useEffect(() => {
+    void refresh();
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      const online = state.isConnected === true && state.isInternetReachable !== false;
+      setOnline(online);
+    });
+    void sync();
+    // Auto sync at 5 AM. It uses the same lock as the manual button, so the two never overlap.
+    const maybeAutoSync = () => {
+      const state = useSync.getState();
+      if (!state.online || state.pending === 0) {
+        void state.refresh();
+        return;
+      }
+      const now = new Date();
+      const fiveAm = new Date(now);
+      fiveAm.setHours(AUTO_SYNC_HOUR, 0, 0, 0);
+      if (now < fiveAm) return;
+      // Already synced after 5 AM today? Then wait for tomorrow.
+      if (state.lastSyncAt && new Date(state.lastSyncAt) >= fiveAm) return;
+      void state.sync();
+    };
+    const timer = setInterval(maybeAutoSync, AUTO_SYNC_CHECK_MS);
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+    };
+  }, [refresh, setOnline, sync]);
+  return null;
+}
+
+/**
+ * Checks the update link once every 6 hours. When a newer build exists, a small
+ * bar shows at the top. Nothing downloads until the user taps the bar.
+ */
+function UpdateBanner() {
+  const { colors } = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const settings = await getUpdateSettings();
+      if (!settings.manifestUrl || settings.autoCheck === false) return;
+      const checkedAt = await getSetting<string | null>('update_checked_at', null);
+      if (checkedAt && Date.now() - new Date(checkedAt).getTime() < 6 * 60 * 60 * 1000) return;
+      try {
+        const result = await checkForUpdate();
+        await setSetting('update_checked_at', new Date().toISOString());
+        if (active && result.hasUpdate) setVersion(result.latest.version);
+      } catch {
+        // Offline or no link yet. Try again on the next open.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!version) return null;
+  return (
+    <Pressable
+      onPress={() => router.push('/updates')}
+      accessibilityRole="button"
+      style={{
+        backgroundColor: colors.darkBg,
+        // Keep the text below the status bar.
+        paddingTop: insets.top + 10,
+        paddingBottom: 10,
+        paddingHorizontal: spacing.lg,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+      }}
+    >
+      <Ionicons name="cloud-download-outline" size={16} color={colors.brand} />
+      <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#F7F4EC' }}>
+        Version {version} is ready. Tap to update.
+      </Text>
+    </Pressable>
+  );
+}
+
+export default function AppLayout() {
+  const user = useAuth((state) => state.user);
+  const { width } = useWindowDimensions();
+  if (!user) return <Redirect href="/login" />;
+
+  return (
+    <View style={{ flex: 1 }}>
+      <UpdateBanner />
+      {width >= 820 ? <TabletLayout /> : <PhoneLayout />}
+    </View>
+  );
+}
+
+function PhoneLayout() {
+  const { colors } = useTheme();
+  return (
+    <>
+      <SyncBridge />
+      <Tabs
+        screenOptions={{
+          headerShown: false,
+          tabBarActiveTintColor: colors.text,
+          tabBarInactiveTintColor: colors.textSecondary,
+          tabBarStyle: {
+            backgroundColor: colors.bg,
+            borderTopWidth: 0,
+            height: 78,
+            paddingTop: 10,
+            paddingBottom: 12,
+            paddingHorizontal: 8,
+            shadowColor: 'transparent',
+            elevation: 0,
+          },
+          tabBarBackground: () => (
+            <View
+              style={{
+                position: 'absolute',
+                left: 12,
+                right: 12,
+                top: 6,
+                bottom: 8,
+                backgroundColor: colors.card,
+                borderRadius: 22,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            />
+          ),
+          tabBarHideOnKeyboard: true,
+          tabBarLabelStyle: { fontFamily: font.medium, fontSize: 10, letterSpacing: 0.2 },
+          sceneStyle: { backgroundColor: colors.bg },
+        }}
+      >
+        {TABS.map((tab) => (
+          <Tabs.Screen
+            key={tab.name}
+            name={tab.name}
+            options={{
+              title: tab.title,
+              tabBarIcon: ({ color, focused }) =>
+                tab.name === 'billing' ? (
+                  <View
+                    style={{
+                      width: 48,
+                      height: 32,
+                      borderRadius: radius.pill,
+                      backgroundColor: colors.brand,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Ionicons name="add" size={22} color="#202321" />
+                  </View>
+                ) : (
+                  <Pop active={focused}>
+                    <Ionicons name={focused ? tab.activeIcon : tab.icon} size={22} color={String(color)} />
+                  </Pop>
+                ),
+            }}
+          />
+        ))}
+        {HIDDEN_ROUTES.map((route) => (
+          <Tabs.Screen key={route} name={route} options={{ href: null }} />
+        ))}
+      </Tabs>
+    </>
+  );
+}
+
+function TabletLayout() {
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const pathname = usePathname();
+
+  const items: { path: string; title: string; icon: IconName }[] = [
+    { path: '/home', title: 'Home', icon: 'home-outline' },
+    { path: '/billing', title: 'Billing', icon: 'add-circle-outline' },
+    { path: '/orders', title: 'Live', icon: 'receipt-outline' },
+    { path: '/kitchen', title: 'Kitchen', icon: 'flame-outline' },
+    { path: '/history', title: 'History', icon: 'time-outline' },
+    { path: '/inventory', title: 'Stock', icon: 'cube-outline' },
+    { path: '/more', title: 'More', icon: 'menu-outline' },
+  ];
+
+  return (
+    <View style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.bg }}>
+      <SyncBridge />
+      <View
+        style={{
+          width: 92,
+          backgroundColor: colors.card,
+          borderRightWidth: 1,
+          borderRightColor: colors.border,
+          paddingTop: insets.top + spacing.lg,
+          alignItems: 'center',
+          gap: spacing.xs,
+        }}
+      >
+        <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md }}>
+          <Ionicons name="fast-food" size={20} color="#202321" />
+        </View>
+        {items.map((item) => {
+          const active = pathname === item.path || pathname.startsWith(`${item.path}/`);
+          return (
+            <Pressable
+              key={item.path}
+              onPress={() => router.push(item.path as never)}
+              accessibilityRole="button"
+              accessibilityLabel={item.title}
+              style={{
+                width: 74,
+                paddingVertical: 9,
+                borderRadius: radius.md,
+                alignItems: 'center',
+                gap: 3,
+                backgroundColor: active ? colors.bgSecondary : 'transparent',
+              }}
+            >
+              <Ionicons name={item.icon} size={21} color={active ? colors.text : colors.textSecondary} />
+              <Text style={{ fontFamily: font.medium, fontSize: 10, color: active ? colors.text : colors.textSecondary }}>{item.title}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <View style={{ flex: 1 }}>
+        <Slot />
+      </View>
+    </View>
+  );
+}
