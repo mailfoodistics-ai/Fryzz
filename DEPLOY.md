@@ -68,6 +68,26 @@ Every push that changes `landing/` publishes the site again. The link stays the 
 
 ---
 
+## Part 2b: Vercel (optional second host)
+
+The page lives in `landing/`, not in the repo root. A plain Vercel import
+serves the root, finds no `index.html` there, and shows **404 NOT_FOUND**.
+
+`vercel.json` in the repo root fixes this:
+
+```json
+{ "outputDirectory": "landing" }
+```
+
+If the site still shows 404, open the Vercel project and check:
+
+1. **Settings → Build and Deployment → Root Directory** is empty (the repo root).
+2. **Framework Preset** is **Other**.
+3. **Build Command** is empty. The page needs no build.
+4. **Deployments → Redeploy** after the push.
+
+---
+
 ## Part 3: Put the APK online (app updates)
 
 The app reads the **latest GitHub Release**. Each release carries the APK.
