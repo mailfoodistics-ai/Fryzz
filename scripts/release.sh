@@ -58,6 +58,11 @@ if [ ! -f "$APK" ]; then
   exit 1
 fi
 
+# The website links to a fixed file name, so the download button keeps working
+# after every release: /releases/latest/download/fryz.apk
+STABLE_APK="$ROOT/releases/fryz.apk"
+cp "$APK" "$STABLE_APK"
+
 echo "3/4 Checking GitHub access"
 if ! gh auth status >/dev/null 2>&1; then
   echo "Not logged in to GitHub. Run: gh auth login" >&2
@@ -80,7 +85,7 @@ fi
 
 echo "4/4 Publishing release v$VERSION to $REPO"
 # The versionCode line lets the app compare build numbers, not only version names.
-gh release create "v$VERSION" "$APK" \
+gh release create "v$VERSION" "$STABLE_APK" \
   --title "FRYZ $VERSION" \
   --notes "versionCode: $VCODE
 

@@ -61,8 +61,10 @@ The repository is **public**. Free GitHub Pages needs a public repository.
 https://mailfoodistics-ai.github.io/Fryzz/
 ```
 
-5. The download button in `landing/index.html` already points to
-   `https://github.com/mailfoodistics-ai/Fryzz/releases/latest`.
+5. The download button points at a fixed file name in the newest release:
+   `https://github.com/mailfoodistics-ai/Fryzz/releases/latest/download/fryz.apk`
+   One tap starts the download. Do not rename the asset in a release, or the
+   button breaks.
 
 Every push that changes `landing/` publishes the site again. The link stays the same.
 
@@ -137,6 +139,10 @@ The app has the `REQUEST_INSTALL_PACKAGES` permission for this install step.
 ---
 
 ## Part 5: Everyday loop
+
+**Rule: every app change gets a release.** After you change the app, run
+`bash scripts/release.sh "notes"` and push `app.json`. Then every phone sees
+the new version. Do not install a USB build that has no release behind it.
 
 | You want to change | Do this | Result |
 | --- | --- | --- |

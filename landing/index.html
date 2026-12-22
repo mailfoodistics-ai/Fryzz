@@ -354,8 +354,10 @@
 <script>
   // Change this one line to your GitHub name and repository.
   const REPO = 'mailfoodistics-ai/Fryzz';
+  // A fixed file name in the newest release, so one tap starts the download.
   document.querySelectorAll('[data-download]').forEach((link) => {
-    link.setAttribute('href', 'https://github.com/' + REPO + '/releases/latest');
+    link.setAttribute('href', 'https://github.com/' + REPO + '/releases/latest/download/fryz.apk');
+    link.setAttribute('download', 'fryz.apk');
   });
 
   // Reveal cards when they scroll into view.

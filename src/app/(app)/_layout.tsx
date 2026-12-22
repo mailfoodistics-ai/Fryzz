@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import NetInfo from '@react-native-community/netinfo';
 import { Redirect, Slot, Tabs, usePathname, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pop } from '@/components/motion';
@@ -202,6 +202,22 @@ function PhoneLayout() {
           tabBarHideOnKeyboard: true,
           tabBarLabelStyle: { fontFamily: font.medium, fontSize: 10, letterSpacing: 0.2 },
           sceneStyle: { backgroundColor: colors.bg },
+          // Plain button: no ripple, no press shadow, no opacity change.
+          tabBarButton: (props) => (
+            <Pressable
+              onPress={props.onPress ?? undefined}
+              accessibilityRole="button"
+              accessibilityLabel={props.accessibilityLabel ?? undefined}
+              accessibilityState={props.accessibilityState}
+              testID={props.testID}
+              android_ripple={{ color: 'transparent' }}
+              style={[props.style as never, { backgroundColor: 'transparent' }]}
+            >
+              {typeof props.children === 'function'
+                ? (props.children as (p: unknown) => ReactNode)(props)
+                : (props.children as ReactNode)}
+            </Pressable>
+          ),
         }}
       >
         {TABS.map((tab) => (
