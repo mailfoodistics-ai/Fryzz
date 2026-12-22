@@ -29,8 +29,8 @@ export function ReceiptView({ nodes, width = 32, qrValue }: { nodes: ReceiptNode
         switch (node.type) {
           case 'brand':
             return (
-              <Text key={index} style={{ fontFamily: font.bold, fontSize: 15, letterSpacing: 2, color: '#B97920', textAlign: 'center', marginBottom: 2 }}>
-                FRYZ
+              <Text key={index} style={{ fontFamily: font.bold, fontSize: 24, letterSpacing: 2, color: '#B97920', textAlign: 'center', marginBottom: 2 }}>
+                {node.text ?? 'FRYZ'}
               </Text>
             );
           case 'text': {

@@ -46,23 +46,34 @@ function writeNode(node: ReceiptNode, bytes: number[], paperWidth: 58 | 80): voi
   const doubleStrike = (on: boolean) => bytes.push(ESC, 0x47, on ? 0x01 : 0x00);
   const doubleOn = () => bytes.push(GS, 0x21, 0x11);
   const doubleOff = () => bytes.push(GS, 0x21, 0x00);
+  // Tall text keeps a long name on one line.
+  const tallOn = () => bytes.push(GS, 0x21, 0x01);
   const line = (text: string) => bytes.push(...ascii(text), 0x0a);
   const width = paperWidth === 80 ? 48 : 32;
 
   switch (node.type) {
-    case 'brand':
+    case 'brand': {
       center();
       boldOn();
-      line('FRYZ');
+      const text = (node.text ?? 'FRYZ').trim() || 'FRYZ';
+      // Big and bold. A short name prints at double width and height, a long
+      // name at double height only, so it still fits the paper.
+      const wide = text.length <= Math.floor(width / 2);
+      if (wide) doubleOn();
+      else tallOn();
+      line(text);
+      doubleOff();
       boldOff();
       break;
+    }
     case 'text':
       if (node.align === 'center') center();
       else left();
       if (node.emphasis === 'bold' || node.emphasis === 'big' || node.emphasis === 'huge') boldOn();
       if (node.emphasis === 'huge') doubleOn();
+      else if (node.emphasis === 'big') tallOn();
       line(node.text);
-      if (node.emphasis === 'huge') doubleOff();
+      if (node.emphasis === 'huge' || node.emphasis === 'big') doubleOff();
       if (node.emphasis === 'bold' || node.emphasis === 'big' || node.emphasis === 'huge') boldOff();
       break;
     case 'row': {

@@ -1,4 +1,4 @@
-import { getGstSettings, getPrinterSettings, getReceiptSettings, getSyncSettings, requireBusiness } from '@/data/settings';
+import { getGstSettings, getPrinterSettings, getReceiptSettings, getSyncSettings, getUpiSettings, requireBusiness } from '@/data/settings';
 import { getOrder, issueInvoice, markPrinted, orderItems, orderPayments } from '@/data/orders';
 import { computeTotals } from '@/lib/gst';
 import { buildEscPos } from './escpos';
@@ -23,6 +23,7 @@ export async function buildReceiptContext(orderId: string): Promise<ReceiptConte
   const items = await orderItems(orderId);
   const payments = await orderPayments(orderId);
   const receipt = await getReceiptSettings();
+  const upi = await getUpiSettings();
   const gst = await getGstSettings();
   const printer = await getPrinterSettings();
   const sync = await getSyncSettings();
@@ -48,6 +49,7 @@ export async function buildReceiptContext(orderId: string): Promise<ReceiptConte
     gstin: gst?.gstin ?? null,
     taxBreakup: totals.taxBreakup,
     publicUrl: publicOrderUrl(order.qr_token, sync.publicBaseUrl),
+    upiId: upi.enabled ? upi.upiId : null,
     paperWidth: resolvedPaperWidth(printer),
   };
 }

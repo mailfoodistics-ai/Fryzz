@@ -14,13 +14,15 @@ export type ReceiptContext = {
   gstin?: string | null;
   taxBreakup?: { rate: number; taxablePaise: number; cgstPaise: number; sgstPaise: number }[];
   publicUrl?: string | null;
+  /** The UPI ID saved in the phone database. Printed on the bill. */
+  upiId?: string | null;
   paperWidth: 58 | 80;
 };
 
 export type LineAlign = 'left' | 'center' | 'right';
 
 export type ReceiptNode =
-  | { type: 'brand' }
+  | { type: 'brand'; text?: string }
   | { type: 'text'; text: string; align?: LineAlign; emphasis?: 'normal' | 'bold' | 'big' | 'huge'; muted?: boolean }
   | { type: 'row'; left: string; right: string; bold?: boolean; muted?: boolean }
   | { type: 'divider' }
@@ -30,19 +32,26 @@ export type ReceiptNode =
 
 const pad = (value: string, width: number) => value.padEnd(width).slice(0, width);
 
+/** The shop name printed big at the top. It comes from the phone database. */
+function brandText(ctx: ReceiptContext): string {
+  const name = (ctx.business.cart_name || ctx.business.name || '').trim();
+  return name || 'FRYZ';
+}
+
 /**
- * The brand node already prints the shop wordmark, so the name lines show only
- * when they add something new. This keeps the receipt header to one shop name.
+ * The brand node already prints the shop name, so the other header lines show
+ * only when they add something new. This keeps the receipt header to one name.
  */
-function brandLine(name?: string | null, cartName?: string | null): ReceiptNode[] {
+function brandLine(brand: string, name?: string | null, cartName?: string | null): ReceiptNode[] {
   const clean = (value?: string | null) => (value ?? '').trim();
   const shop = clean(name);
   const cart = clean(cartName);
+  const same = (value: string) => value.toLowerCase() === brand.toLowerCase();
   const nodes: ReceiptNode[] = [];
-  if (shop && shop.toLowerCase() !== 'fryz') {
+  if (shop && !same(shop)) {
     nodes.push({ type: 'text', text: shop, align: 'center', emphasis: 'big' });
   }
-  if (cart && cart.toLowerCase() !== shop.toLowerCase() && cart.toLowerCase() !== 'fryz') {
+  if (cart && !same(cart) && cart.toLowerCase() !== shop.toLowerCase()) {
     nodes.push({ type: 'text', text: cart, align: 'center', muted: true });
   }
   return nodes;
@@ -53,9 +62,10 @@ function brandLine(name?: string | null, cartName?: string | null): ReceiptNode[
  * Logo, token number, order QR and one instruction line only.
  */
 export function buildTokenReceipt(ctx: ReceiptContext): ReceiptNode[] {
-  const header = brandLine(ctx.business.name, ctx.business.cart_name);
+  const brand = brandText(ctx);
+  const header = brandLine(brand, ctx.business.name, ctx.business.cart_name);
   const nodes: ReceiptNode[] = [
-    { type: 'brand' },
+    { type: 'brand', text: brand },
     ...header,
     { type: 'space', size: 2 },
     { type: 'text', text: 'TOKEN', align: 'center', emphasis: 'normal', muted: true },
@@ -75,9 +85,10 @@ export function buildTokenReceipt(ctx: ReceiptContext): ReceiptNode[] {
 /** FINAL BILL TEMPLATE - complete invoice. */
 export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
   const { business, order, items, receipt } = ctx;
+  const brand = brandText(ctx);
   const nodes: ReceiptNode[] = [
-    { type: 'brand' },
-    ...brandLine(business.name, business.cart_name),
+    { type: 'brand', text: brand },
+    ...brandLine(brand, business.name, business.cart_name),
   ];
   if (receipt.showAddress && (business.address || business.landmark)) {
     nodes.push({ type: 'text', text: [business.address, business.landmark].filter(Boolean).join(', '), align: 'center', muted: true });
@@ -88,7 +99,11 @@ export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
   nodes.push({ type: 'divider' });
   // A paid order is a bill even while the kitchen still has it open.
   const settled = order.status === 'completed' || order.payment_status === 'paid';
-  nodes.push({ type: 'row', left: `Token ${formatToken(order.token_no)}`, right: settled ? 'BILL' : 'ESTIMATE', bold: true });
+  // The token is the first thing the customer looks for, so it sits in the
+  // middle of the paper in large type.
+  nodes.push({ type: 'text', text: 'TOKEN', align: 'center', muted: true });
+  nodes.push({ type: 'text', text: formatToken(order.token_no), align: 'center', emphasis: 'huge' });
+  nodes.push({ type: 'text', text: settled ? 'BILL' : 'ESTIMATE', align: 'center', emphasis: 'bold' });
   if (receipt.showInvoiceNo && order.invoice_no) nodes.push({ type: 'row', left: 'Invoice', right: order.invoice_no, muted: true });
   nodes.push({ type: 'row', left: prettyDate(order.business_date), right: prettyTime(order.created_at), muted: true });
   nodes.push({ type: 'divider' });
@@ -119,6 +134,8 @@ export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
   if (order.paid_paise - order.refunded_paise < order.total_paise) {
     nodes.push({ type: 'row', left: 'Balance due', right: formatPaise(order.total_paise - (order.paid_paise - order.refunded_paise)), bold: true });
   }
+  // The UPI ID comes from the phone database, so a new ID in More shows here.
+  if ((ctx.upiId ?? '').trim()) nodes.push({ type: 'row', left: 'UPI', right: (ctx.upiId ?? '').trim(), muted: true });
   nodes.push({ type: 'divider' });
   if (receipt.showQr && ctx.publicUrl) {
     nodes.push({ type: 'qr', value: ctx.publicUrl, caption: 'SCAN TO VIEW ORDER' });
@@ -135,7 +152,7 @@ export function renderText(nodes: ReceiptNode[], width = 32): string {
   for (const node of nodes) {
     switch (node.type) {
       case 'brand':
-        out.push(center('= FRYZ =', width));
+        out.push(center(node.text ?? 'FRYZ', width));
         break;
       case 'text':
         out.push(node.align === 'center' ? center(node.text, width) : pad(node.text, width));
