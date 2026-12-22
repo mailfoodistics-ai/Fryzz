@@ -91,6 +91,10 @@ function writeNode(node: ReceiptNode, bytes: number[], paperWidth: 58 | 80): voi
     case 'space':
       line('');
       break;
+    case 'ornament':
+      center();
+      line('*  *  *');
+      break;
     case 'note':
       left();
       line(node.text);

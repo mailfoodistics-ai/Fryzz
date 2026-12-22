@@ -2,6 +2,7 @@ import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
 import { prettyDate, prettyTime } from '@/lib/dates';
 import type { Order, OrderItem, Payment } from '@/data/orders';
+import { pickFunLine } from './lines';
 import type { Business, ReceiptSettings } from '@/data/settings';
 
 export type ReceiptContext = {
@@ -28,7 +29,35 @@ export type ReceiptNode =
   | { type: 'divider' }
   | { type: 'space'; size?: number }
   | { type: 'qr'; value: string; caption?: string }
+  | { type: 'ornament' }
   | { type: 'note'; text: string; align?: LineAlign };
+
+/** Splits a long line into paper-width lines, so the text never runs off. */
+function wrapText(text: string, width: number): string[] {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) current = word;
+    else if (`${current} ${word}`.length <= width) current = `${current} ${word}`;
+    else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/** A random fun line, wrapped to the paper. It replaces the old QR block. */
+function funLineNodes(paperWidth: 58 | 80): ReceiptNode[] {
+  const nodes: ReceiptNode[] = [{ type: 'ornament' }];
+  for (const text of wrapText(pickFunLine(), receiptWidth(paperWidth) - 2)) {
+    nodes.push({ type: 'text', text, align: 'center' });
+  }
+  nodes.push({ type: 'space', size: 1 });
+  return nodes;
+}
 
 const pad = (value: string, width: number) => value.padEnd(width).slice(0, width);
 
@@ -59,7 +88,7 @@ function brandLine(brand: string, name?: string | null, cartName?: string | null
 
 /**
  * TOKEN TEMPLATE - deliberately minimal.
- * Logo, token number, order QR and one instruction line only.
+ * Shop name, big token number, one fun line and the time only.
  */
 export function buildTokenReceipt(ctx: ReceiptContext): ReceiptNode[] {
   const brand = brandText(ctx);
@@ -72,12 +101,7 @@ export function buildTokenReceipt(ctx: ReceiptContext): ReceiptNode[] {
     { type: 'text', text: formatToken(ctx.order.token_no), align: 'center', emphasis: 'huge' },
     { type: 'space', size: 2 },
   ];
-  if (ctx.publicUrl) {
-    nodes.push({ type: 'qr', value: ctx.publicUrl, caption: 'SCAN TO VIEW YOUR ORDER' });
-  }
-  nodes.push({ type: 'space', size: 1 });
-  nodes.push({ type: 'text', text: 'Scan to view your order.', align: 'center' });
-  nodes.push({ type: 'space', size: 1 });
+  nodes.push(...funLineNodes(ctx.paperWidth));
   nodes.push({ type: 'text', text: prettyTime(ctx.order.created_at), align: 'center', muted: true });
   return nodes;
 }
@@ -137,9 +161,7 @@ export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
   // The UPI ID comes from the phone database, so a new ID in More shows here.
   if ((ctx.upiId ?? '').trim()) nodes.push({ type: 'row', left: 'UPI', right: (ctx.upiId ?? '').trim(), muted: true });
   nodes.push({ type: 'divider' });
-  if (receipt.showQr && ctx.publicUrl) {
-    nodes.push({ type: 'qr', value: ctx.publicUrl, caption: 'SCAN TO VIEW ORDER' });
-  }
+  nodes.push(...funLineNodes(ctx.paperWidth));
   if (business.maps_url) nodes.push({ type: 'text', text: business.maps_url, align: 'center', muted: true });
   nodes.push({ type: 'text', text: receipt.thankYou, align: 'center', emphasis: 'bold' });
   if (receipt.footerNote) nodes.push({ type: 'text', text: receipt.footerNote, align: 'center', muted: true });
@@ -168,6 +190,9 @@ export function renderText(nodes: ReceiptNode[], width = 32): string {
         break;
       case 'qr':
         out.push(center('[QR CODE]', width), center(node.caption ?? '', width));
+        break;
+      case 'ornament':
+        out.push(center('*  *  *', width));
         break;
       case 'note':
         out.push(node.text);

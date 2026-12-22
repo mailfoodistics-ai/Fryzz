@@ -76,6 +76,12 @@ export function ReceiptView({ nodes, width = 32, qrValue }: { nodes: ReceiptNode
                 ) : null}
               </View>
             );
+          case 'ornament':
+            return (
+              <Text key={index} style={{ fontFamily: font.bold, fontSize: 12, letterSpacing: 4, color: '#B97920', textAlign: 'center', marginVertical: spacing.xs }}>
+                * * *
+              </Text>
+            );
           case 'note':
             return (
               <Text key={index} style={{ fontFamily: font.regular, fontSize: 11, color: '#747872', textAlign: align(node.align) }}>
