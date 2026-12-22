@@ -86,7 +86,9 @@ export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
   if (ctx.gstEnabled && ctx.gstin) nodes.push({ type: 'text', text: `GSTIN: ${ctx.gstin}`, align: 'center', muted: true });
   if (receipt.headerNote) nodes.push({ type: 'text', text: receipt.headerNote, align: 'center' });
   nodes.push({ type: 'divider' });
-  nodes.push({ type: 'row', left: `Token ${formatToken(order.token_no)}`, right: order.status === 'completed' ? 'BILL' : 'ESTIMATE', bold: true });
+  // A paid order is a bill even while the kitchen still has it open.
+  const settled = order.status === 'completed' || order.payment_status === 'paid';
+  nodes.push({ type: 'row', left: `Token ${formatToken(order.token_no)}`, right: settled ? 'BILL' : 'ESTIMATE', bold: true });
   if (receipt.showInvoiceNo && order.invoice_no) nodes.push({ type: 'row', left: 'Invoice', right: order.invoice_no, muted: true });
   nodes.push({ type: 'row', left: prettyDate(order.business_date), right: prettyTime(order.created_at), muted: true });
   nodes.push({ type: 'divider' });

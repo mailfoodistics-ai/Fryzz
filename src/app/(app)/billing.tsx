@@ -110,7 +110,13 @@ export default function BillingScreen() {
       setCreated(order);
       clear();
       setCheckoutOpen(false);
-      setSuccessOpen(true);
+      if (payNow) {
+        // Pay now prints the full bill with the token. Pay at end stays the same.
+        setSuccessOpen(false);
+        setReceipt({ orderId: order.id, template: 'bill', autoPrint: true });
+      } else {
+        setSuccessOpen(true);
+      }
       await queryClient.invalidateQueries({ queryKey: ['activeOrders'] });
       await queryClient.invalidateQueries({ queryKey: ['kitchenQueue'] });
       await queryClient.invalidateQueries({ queryKey: ['openStats'] });
