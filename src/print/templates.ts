@@ -159,7 +159,11 @@ export function buildBillReceipt(ctx: ReceiptContext): ReceiptNode[] {
     nodes.push({ type: 'row', left: 'Balance due', right: formatPaise(order.total_paise - (order.paid_paise - order.refunded_paise)), bold: true });
   }
   // The UPI ID comes from the phone database, so a new ID in More shows here.
-  if ((ctx.upiId ?? '').trim()) nodes.push({ type: 'row', left: 'UPI', right: (ctx.upiId ?? '').trim(), muted: true });
+  // It prints only when the customer paid by UPI. A cash bill shows no UPI ID.
+  const paidByUpi = ctx.payments.some((payment) => payment.method === 'upi');
+  if (paidByUpi && (ctx.upiId ?? '').trim()) {
+    nodes.push({ type: 'row', left: 'UPI', right: (ctx.upiId ?? '').trim(), muted: true });
+  }
   nodes.push({ type: 'divider' });
   nodes.push(...funLineNodes(ctx.paperWidth));
   if (business.maps_url) nodes.push({ type: 'text', text: business.maps_url, align: 'center', muted: true });
