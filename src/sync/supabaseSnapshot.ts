@@ -12,6 +12,22 @@ const OMIT_TABLES = new Set(['sync_queue']);
 const OMIT_COLUMNS = new Set(['sync_status', 'last_sync_at']);
 const CHUNK_SIZE = 40;
 
+/**
+ * Saved settings that belong to one phone only. A backup must never carry the
+ * owner's login session or device identity to another phone, or a manager who
+ * restores the backup would open the cart as the owner.
+ */
+const PHONE_ONLY_SETTINGS = [
+  'sync',
+  'supabase_business_id',
+  'auth_session',
+  'device_id',
+  'device_slot',
+  'update_checked_at',
+  'cloud_member_sync_result',
+];
+const PHONE_ONLY_FILTER = PHONE_ONLY_SETTINGS.map((key) => `'${key}'`).join(', ');
+
 export class SnapshotSetupError extends Error {
   constructor(message: string) {
     super(message);
@@ -44,7 +60,7 @@ async function collectSnapshot(): Promise<{ tables: SnapshotTable[]; rowCount: n
     if (!included.length) continue;
 
     const projection = included.map(quoteIdentifier).join(', ');
-    const localFilter = name === 'business_settings' ? ` WHERE ${quoteIdentifier('key')} NOT IN ('sync', 'supabase_business_id')` : '';
+    const localFilter = name === 'business_settings' ? ` WHERE ${quoteIdentifier('key')} NOT IN (${PHONE_ONLY_FILTER})` : '';
     const primaryKeys = columns.filter((column) => column.pk > 0).sort((a, b) => a.pk - b.pk).map((column) => quoteIdentifier(column.name));
     const ordering = primaryKeys.length ? ` ORDER BY ${primaryKeys.join(', ')}` : '';
     const rows = await all<Record<string, unknown>>(`SELECT ${projection} FROM ${quoteIdentifier(name)}${localFilter}${ordering}`);
@@ -160,13 +176,13 @@ export async function restoreLatestCloudSnapshot(): Promise<{ tables: number; ro
     .order('completed_at', { ascending: false })
     .limit(1);
   if (runError) throw new SnapshotSetupError(`Could not read cloud backups: ${runError.message}`);
-  const run = (runRows ?? [])[0] as { id: string } | undefined;
-  if (!run) throw new SnapshotSetupError('This account has no completed cloud backup yet. Upload one from the phone that has your data.');
+  const latestRun = (runRows ?? [])[0] as { id: string } | undefined;
+  if (!latestRun) throw new SnapshotSetupError('This account has no completed cloud backup yet. Upload one from the phone that has your data.');
 
   const { data: chunkRows, error: chunkError } = await supabase
     .from('cloud_snapshot_chunks')
     .select('table_name,chunk_index,rows')
-    .eq('run_id', run.id)
+    .eq('run_id', latestRun.id)
     .order('chunk_index', { ascending: true });
   if (chunkError) throw new SnapshotSetupError(`Could not download the backup: ${chunkError.message}`);
 
@@ -179,6 +195,9 @@ export async function restoreLatestCloudSnapshot(): Promise<{ tables: number; ro
   const payload = JSON.stringify({ format: 'fryz-backup', version: 1, createdAt: nowIso(), tables });
   const { restoreBackup } = await import('@/data/backup');
   const result = await restoreBackup(payload);
+  // An older backup can still hold the owner's login session and device id.
+  // Delete them, so this phone signs in with its own account only.
+  await run(`DELETE FROM business_settings WHERE ${quoteIdentifier('key')} IN ('auth_session', 'device_id', 'device_slot')`);
   await setSetting('supabase_business_id', businessId);
   return { tables: result.tables, rows: result.rows, businessId };
 }

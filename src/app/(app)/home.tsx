@@ -8,7 +8,7 @@ import { FadeIn } from '@/components/motion';
 import { Badge, Card, Screen, SectionTitle, Txt } from '@/components/ui';
 import { activeOrders } from '@/data/orders';
 import { getBusiness, getGstSettings } from '@/data/settings';
-import { checkForUpdate, downloadAndInstallUpdate, formatBytes, getUpdateSettings } from '@/data/appUpdates';
+import { checkForUpdate, downloadAndInstallUpdate, formatBytes, getUpdateSettings, prepareUpdateDownload } from '@/data/appUpdates';
 import { istDate, istTime, prettyDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
@@ -49,6 +49,13 @@ export default function HomeScreen() {
     staleTime: 30 * 60 * 1000,
     retry: false,
   });
+
+  // Find the direct download link as soon as an update is known, so the file
+  // starts at once when the user taps Update now.
+  useEffect(() => {
+    const url = updateCheck.data?.latest.apkUrl;
+    if (url && updateCheck.data?.hasUpdate) void prepareUpdateDownload(url);
+  }, [updateCheck.data?.hasUpdate, updateCheck.data?.latest.apkUrl]);
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['activeOrders'] });
@@ -265,7 +272,7 @@ export default function HomeScreen() {
                   <View style={{ height: 8, width: `${updateProgress}%`, backgroundColor: colors.brand }} />
                 </View>
                 <Text style={{ fontFamily: font.medium, fontSize: 12, color: colors.textSecondary, marginTop: 6 }}>
-                  Downloading… {updateProgress}%
+                  {updateProgress > 0 ? `Downloading… ${updateProgress}%` : 'Starting the download…'}
                 </Text>
               </View>
             ) : null}
@@ -293,7 +300,7 @@ export default function HomeScreen() {
               >
                 <Ionicons name="download-outline" size={18} color="#202321" />
                 <Text style={{ fontFamily: font.semibold, fontSize: 14, color: '#202321' }}>
-                  {updating ? `Downloading… ${updateProgress}%` : 'Update now'}
+                  {updating ? (updateProgress > 0 ? `Downloading… ${updateProgress}%` : 'Starting…') : 'Update now'}
                 </Text>
               </Pressable>
               <Pressable

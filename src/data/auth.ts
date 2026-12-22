@@ -173,25 +173,35 @@ export function friendlyCloudError(message: string | null | undefined): string |
   return text;
 }
 
-/** The cloud cart workspace that this signed-in account belongs to, if any. */
-async function cloudWorkspaceForAccount(): Promise<string | null> {
+/** The cloud cart workspace and role of this signed-in account, if any. */
+async function cloudMembershipForAccount(): Promise<{ businessId: string; role: 'admin' | 'manager' } | null> {
   const { data: userData } = await supabase.auth.getUser();
   const userId = userData.user?.id;
   if (!userId) return null;
-  const { data, error } = await supabase.from('cloud_business_members').select('business_id').eq('user_id', userId).limit(5);
+  const { data, error } = await supabase
+    .from('cloud_business_members')
+    .select('business_id,role')
+    .eq('user_id', userId)
+    .limit(5);
   if (error) return null;
-  const ids = ((data ?? []) as { business_id: string }[]).map((row) => row.business_id);
-  if (!ids.length) return null;
+  const rows = (data ?? []) as { business_id: string; role: string }[];
+  if (!rows.length) return null;
   const saved = await getSetting<string | null>('supabase_business_id', null);
-  return saved && ids.includes(saved) ? saved : ids[0];
+  const chosen = (saved && rows.find((row) => row.business_id === saved)) || rows[0];
+  return { businessId: chosen.business_id, role: chosen.role === 'owner' ? 'admin' : 'manager' };
 }
 
 /**
  * Adds a cloud account to this phone after the cart data came down. The cloud
- * already checked the password, so a manager can log in here without waiting
- * for the owner to upload a newer backup.
+ * already checked the password and the role, so a manager can log in here
+ * without waiting for the owner to upload a newer backup.
  */
-async function adoptCloudAccount(input: { email: string; password: string; name: string | null }): Promise<UserRow | null> {
+async function adoptCloudAccount(input: {
+  email: string;
+  password: string;
+  name: string | null;
+  role: 'admin' | 'manager';
+}): Promise<UserRow | null> {
   const business = await getBusiness();
   if (!business) return null;
   const salt = randomSalt();
@@ -201,7 +211,7 @@ async function adoptCloudAccount(input: { email: string; password: string; name:
   if (existing) {
     await run('UPDATE users SET business_id = ?, role = ?, pin_hash = ?, pin_salt = ?, active = 1, updated_at = ? WHERE id = ?', [
       business.id,
-      existing.role === 'admin' ? 'admin' : 'manager',
+      input.role,
       hash,
       salt,
       now,
@@ -212,86 +222,80 @@ async function adoptCloudAccount(input: { email: string; password: string; name:
     await run(
       `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
-      [uuid(), business.id, displayName, input.email, null, 'manager', hash, salt, now, now],
+      [uuid(), business.id, displayName, input.email, null, input.role, hash, salt, now, now],
     );
     await run(
       `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
-      [uuid(), business.id, 'manager', now],
+      [uuid(), business.id, input.role, now],
     );
   }
   return findUserByEmail(input.email);
 }
 
 /**
- * Signs in with email and password. Uses Supabase auth when keys are set, then
- * maps the cloud user to the local cart account by email. Without keys it falls
- * back to the local password hash so the cart still opens offline.
+ * Signs in with email and password on the cloud only. The cloud account decides
+ * the role: an owner in the workspace opens the owner view, a member opens the
+ * manager view. This phone does not keep a separate login of its own.
  *
- * A new phone with no cart first pulls the cloud backup, then joins the account
- * to the cart. That way a manager can log in on any phone.
+ * A phone with no cart first pulls the cloud backup. Then the account joins the
+ * cart here. That way a manager can log in on any phone.
  */
 export async function authenticateByEmail(emailInput: string, password: string): Promise<AuthUser> {
   const email = normalizeEmail(emailInput);
   if (!EMAIL_RE.test(email)) throw new Error('Enter a valid email address.');
+  if (!isSupabaseConfigured()) {
+    throw new Error('The cloud login is not set up in this build. Install the newest FRYZ from the website.');
+  }
 
-  let cloudProblem: string | null = null;
-  if (isSupabaseConfigured()) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (!error) {
-      const cloudEmail = normalizeEmail(data.user?.email ?? email);
-      const cloudName = (data.user?.user_metadata?.full_name as string | undefined) ?? null;
-      const found = await findUserByEmail(cloudEmail);
-      if (found?.active === 1) return finishSignIn(found);
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) throw new Error(friendlyCloudError(error.message) ?? 'Sign in failed.');
 
-      // New phone: pull the latest cloud backup, then look for the account again.
-      const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
-      let restored = false;
-      let restoreProblem: string | null = null;
-      if ((local?.n ?? 0) === 0) {
-        try {
-          const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
-          await restoreLatestCloudSnapshot();
-          restored = true;
-        } catch (e) {
-          restoreProblem = e instanceof Error ? e.message : null;
-        }
-        const afterRestore = await findUserByEmail(cloudEmail);
-        if (afterRestore?.active === 1) return finishSignIn(afterRestore);
-      }
+  const cloudEmail = normalizeEmail(data.user?.email ?? email);
+  const cloudName = (data.user?.user_metadata?.full_name as string | undefined) ?? null;
 
-      // The cloud accepted the password. When this account belongs to the cart
-      // workspace, add it to this phone so the manager can log in.
-      const workspaceId = await cloudWorkspaceForAccount();
-      if (workspaceId) {
-        await setSetting('supabase_business_id', workspaceId);
-        if (restored) {
-          const adopted = await adoptCloudAccount({ email: cloudEmail, password, name: cloudName });
-          if (adopted) return finishSignIn(adopted);
-        }
-        throw new Error(
-          restoreProblem
-            ? `The cloud cart data did not come down. ${restoreProblem}`
-            : 'The cloud has no complete backup yet. Ask the owner to open More > Sync and tap Sync now. Then log in again.',
-        );
-      }
+  // The workspace member row gives both the cart and the role.
+  let membership = await cloudMembershipForAccount();
 
-      throw new Error(
-        'The owner has not added this email to the cart cloud. Ask the owner to open Managers, open your account and tap Save again.',
-      );
+  // The owner made the cart on this phone, but the cloud workspace is not made
+  // yet. Make it now, so the first owner login is not refused.
+  if (!membership) {
+    const localUser = await findUserByEmail(cloudEmail);
+    if (localUser?.role === 'admin' && localUser.active === 1 && (await getBusiness())) {
+      const { ensureCloudWorkspace } = await import('@/sync/supabaseSnapshot');
+      const workspaceId = await ensureCloudWorkspace(cloudEmail);
+      membership = { businessId: workspaceId, role: 'admin' };
     }
-    cloudProblem = friendlyCloudError(error.message);
   }
 
-  // Local password check. It keeps the cart usable when the cloud sign-in fails
-  // (no internet, or the cloud account is not verified yet). Sync explains what
-  // is still missing.
-  const user = await first<UserRow>('SELECT * FROM users WHERE lower(email) = ? AND active = 1', [email]);
-  if (!user) {
-    throw new Error(cloudProblem ?? 'No cart account is linked to this email on this phone.');
+  if (!membership) {
+    throw new Error(
+      'The owner has not added this email to the cart cloud. Ask the owner to open Managers, open your account and tap Save again.',
+    );
   }
-  const hash = await hashPin(password, user.pin_salt);
-  if (hash !== user.pin_hash) throw new Error(cloudProblem ?? 'Email or password is wrong.');
-  return finishSignIn(user);
+
+  await setSetting('supabase_business_id', membership.businessId);
+
+  // Empty phone: pull the newest cloud backup before the account is added.
+  let restoreProblem: string | null = null;
+  const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
+  if ((local?.n ?? 0) === 0) {
+    try {
+      const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
+      await restoreLatestCloudSnapshot();
+    } catch (e) {
+      restoreProblem = e instanceof Error ? e.message : 'Try again.';
+    }
+  }
+
+  const adopted = await adoptCloudAccount({ email: cloudEmail, password, name: cloudName, role: membership.role });
+  if (!adopted) {
+    throw new Error(
+      restoreProblem
+        ? `The cloud cart data did not come down. ${restoreProblem}`
+        : 'The cloud cart has no data yet. Ask the owner to open More > Sync and tap Sync now. Then log in again.',
+    );
+  }
+  return finishSignIn(adopted);
 }
 
 export async function effectivePermissions(userId: string, role: 'admin' | 'manager'): Promise<string[]> {
@@ -391,6 +395,30 @@ export async function restoreSession(): Promise<AuthUser | null> {
     await clearSession();
     return null;
   }
+
+  // The cloud account decides who this phone is. When the saved account is a
+  // different email than the cloud login, forget it. When the cloud role is
+  // different, use the cloud role.
+  if (isSupabaseConfigured()) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      const cloudEmail = data.session?.user?.email ? normalizeEmail(data.session.user.email) : null;
+      if (cloudEmail && user.email && normalizeEmail(user.email) !== cloudEmail) {
+        await clearSession();
+        return null;
+      }
+      if (cloudEmail) {
+        const membership = await cloudMembershipForAccount();
+        if (membership && membership.role !== user.role) {
+          await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [membership.role, nowIso(), user.id]);
+          user.role = membership.role;
+        }
+      }
+    } catch {
+      // Offline. Keep the saved account for this open.
+    }
+  }
+
   return {
     id: user.id,
     name: user.name,

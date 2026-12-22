@@ -153,6 +153,35 @@ export async function downloadUpdate(apkUrl: string): Promise<void> {
 export type DownloadProgress = { bytes: number; total: number; percent: number };
 
 /**
+ * The GitHub download link answers with a redirect to a file server. Following
+ * that redirect first makes the download itself start at once. The answer is
+ * kept in memory, so a second try starts with no wait.
+ */
+const directLinks = new Map<string, string>();
+
+export async function prepareUpdateDownload(apkUrl: string): Promise<string> {
+  const cached = directLinks.get(apkUrl);
+  if (cached) return cached;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(apkUrl, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
+      const finalUrl = response.url;
+      if (response.ok && finalUrl && /^https:\/\//i.test(finalUrl)) {
+        directLinks.set(apkUrl, finalUrl);
+        return finalUrl;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // The redirect lookup failed. Use the original link.
+  }
+  return apkUrl;
+}
+
+/**
  * Downloads the new APK inside the app, then opens the Android installer.
  * The user stays in FRYZ while the file downloads. Android asks for the
  * install permission the first time, and local data stays.
@@ -165,9 +194,14 @@ export async function downloadAndInstallUpdate(
   if (Platform.OS !== 'android') throw new Error('In-app updates work on Android only.');
 
   const target = `${FileSystem.cacheDirectory}fryz-update.apk`;
-  await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
+  // Clear the old file and find the direct link at the same time, so the
+  // download starts without an extra wait.
+  const [, url] = await Promise.all([
+    FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined),
+    prepareUpdateDownload(apkUrl),
+  ]);
 
-  const download = FileSystem.createDownloadResumable(apkUrl, target, {}, (data) => {
+  const download = FileSystem.createDownloadResumable(url, target, {}, (data) => {
     const total = data.totalBytesExpectedToWrite || 0;
     const bytes = data.totalBytesWritten || 0;
     onProgress?.({ bytes, total, percent: total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0 });

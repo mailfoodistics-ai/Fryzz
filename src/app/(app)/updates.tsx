@@ -7,6 +7,7 @@ import {
   currentVersion,
   downloadAndInstallUpdate,
   formatBytes,
+  prepareUpdateDownload,
   RELEASE_MANIFEST_URL,
 } from '@/data/appUpdates';
 import { useTheme } from '@/theme/ThemeContext';
@@ -35,6 +36,7 @@ export default function UpdatesScreen() {
     try {
       const next = await checkForUpdate();
       setResult(next);
+      if (next.hasUpdate) void prepareUpdateDownload(next.latest.apkUrl);
       setMessage(next.hasUpdate ? `Version ${next.latest.version} is ready.` : 'You have the newest version.');
     } catch (e) {
       setResult(null);
@@ -92,11 +94,13 @@ export default function UpdatesScreen() {
                     <View style={{ height: 8, borderRadius: 4, backgroundColor: colors.bgSecondary, overflow: 'hidden' }}>
                       <View style={{ height: 8, width: `${progress}%`, backgroundColor: colors.brand }} />
                     </View>
-                    <Txt variant="small" tone="muted" style={{ marginTop: 6 }}>Downloading… {progress}%</Txt>
+                    <Txt variant="small" tone="muted" style={{ marginTop: 6 }}>
+                      {progress > 0 ? `Downloading… ${progress}%` : 'Starting the download…'}
+                    </Txt>
                   </View>
                 ) : null}
                 <Button
-                  title={downloading ? `Downloading… ${progress}%` : 'Download and install'}
+                  title={downloading ? (progress > 0 ? `Downloading… ${progress}%` : 'Starting…') : 'Download and install'}
                   icon="download-outline"
                   onPress={() => void install()}
                   disabled={downloading}
