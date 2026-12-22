@@ -94,17 +94,16 @@ git push
 
 ---
 
-## Part 4: Connect the phone to the release link (once per phone)
+## Part 4: The phone update check
 
-1. Open FRYZ → **More → App updates**.
-2. In **Release link**, paste:
+The release link is built into the app (`src/data/appUpdates.ts`):
 
 ```
 https://api.github.com/repos/mailfoodistics-ai/Fryzz/releases/latest
 ```
 
-3. Tap **Save link**.
-4. Tap **Check for updates** to test it.
+You do not type it on the phone. Open **More → App updates** and tap
+**Check for updates**. The screen shows only the installed version and that button.
 
 After this, the app checks that link when it opens, at most once in 6 hours.
 If a newer version is there, a dark bar shows at the top: "Version X is ready. Tap to update."
