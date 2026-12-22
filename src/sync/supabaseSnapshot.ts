@@ -202,6 +202,113 @@ export async function restoreLatestCloudSnapshot(): Promise<{ tables: number; ro
   return { tables: result.tables, rows: result.rows, businessId };
 }
 
+/**
+ * Copies the shop settings from the newest cloud backup to this phone: the UPI
+ * IDs, the receipt text, the printer defaults and the shop details. It does not
+ * touch orders, menu or login data. A manager taps this to see the owner's new
+ * UPI ID without a full restore.
+ */
+export async function pullShopSettings(): Promise<string[]> {
+  if (!isSupabaseConfigured()) throw new SnapshotSetupError('Add the Supabase project URL and anon key first.');
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!sessionData.session) throw new SnapshotSetupError('Sign in to the cloud first.');
+
+  const { data: workspaceRows, error: wsError } = await supabase
+    .from('cloud_businesses')
+    .select('id')
+    .order('created_at', { ascending: true });
+  if (wsError) throw new SnapshotSetupError(`Could not read cloud workspaces: ${wsError.message}`);
+  const workspaces = (workspaceRows ?? []) as { id: string }[];
+  if (!workspaces.length) throw new SnapshotSetupError('This account has no cloud workspace yet.');
+  const saved = await getSetting<string | null>('supabase_business_id', null);
+  const businessId = (saved && workspaces.find((item) => item.id === saved)?.id) || workspaces[0].id;
+
+  const { data: runRows, error: runError } = await supabase
+    .from('cloud_snapshot_runs')
+    .select('id')
+    .eq('business_id', businessId)
+    .eq('status', 'complete')
+    .order('completed_at', { ascending: false })
+    .limit(1);
+  if (runError) throw new SnapshotSetupError(`Could not read cloud backups: ${runError.message}`);
+  const latestRun = (runRows ?? [])[0] as { id: string } | undefined;
+  if (!latestRun) throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
+
+  const { data: chunkRows, error: chunkError } = await supabase
+    .from('cloud_snapshot_chunks')
+    .select('table_name,rows')
+    .eq('run_id', latestRun.id)
+    .in('table_name', ['business_settings', 'businesses', 'gst_settings']);
+  if (chunkError) throw new SnapshotSetupError(`Could not download the settings: ${chunkError.message}`);
+
+  const tables: Record<string, Record<string, unknown>[]> = {};
+  for (const chunk of (chunkRows ?? []) as { table_name: string; rows: Record<string, unknown>[] }[]) {
+    if (!tables[chunk.table_name]) tables[chunk.table_name] = [];
+    tables[chunk.table_name].push(...chunk.rows);
+  }
+
+  const business = await requireBusiness();
+  const copiedKeys: string[] = [];
+  const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
+
+  await transaction(async () => {
+    for (const row of tables.business_settings ?? []) {
+      const key = String(row.key ?? '');
+      if (!key || PHONE_ONLY_SETTINGS.includes(key)) continue;
+      const value = typeof row.value === 'string' ? row.value : JSON.stringify(row.value ?? null);
+      await run(
+        `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES (?,?,?,?)
+         ON CONFLICT(business_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+        [business.id, key, value, nowIso()],
+      );
+      copiedKeys.push(key);
+    }
+
+    const shop = (tables.businesses ?? [])[0];
+    if (shop) {
+      await run(
+        `UPDATE businesses SET name=?, cart_name=?, logo_uri=?, phone=?, email=?, address=?, landmark=?, maps_url=?, latitude=?, longitude=?, updated_at=? WHERE id=?`,
+        [
+          text(shop.name) ?? business.name,
+          text(shop.cart_name),
+          text(shop.logo_uri),
+          text(shop.phone),
+          text(shop.email),
+          text(shop.address),
+          text(shop.landmark),
+          text(shop.maps_url),
+          text(shop.latitude),
+          text(shop.longitude),
+          nowIso(),
+          business.id,
+        ],
+      );
+    }
+
+    const gst = (tables.gst_settings ?? [])[0];
+    if (gst) {
+      await run(
+        `UPDATE gst_settings SET enabled=?, gstin=?, inclusive=?, cgst_rate=?, sgst_rate=?, igst_rate=?, invoice_prefix=?, place_of_supply=? WHERE business_id=?`,
+        [
+          Number(gst.enabled ?? 0),
+          text(gst.gstin),
+          Number(gst.inclusive ?? 1),
+          Number(gst.cgst_rate ?? 0),
+          Number(gst.sgst_rate ?? 0),
+          Number(gst.igst_rate ?? 0),
+          text(gst.invoice_prefix) ?? 'INV',
+          text(gst.place_of_supply),
+          business.id,
+        ],
+      );
+    }
+  });
+
+  await setSetting('supabase_business_id', businessId);
+  return copiedKeys;
+}
+
 export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remaining: number; unchanged?: boolean }> {
   if (!isSupabaseConfigured()) throw new SnapshotSetupError('Add the Supabase project URL and anon key to the app environment first.');
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();

@@ -72,7 +72,15 @@ export default function RootLayout() {
   const themeValue = useMemo(() => ({ colors, dark, setDark }), [colors, dark, setDark]);
 
   if (!ready || !fontsLoaded || !themeChecked) {
-    return <BootSplash color={colors.brand} textColor={colors.text} mutedColor={colors.textSecondary} error={bootError} />;
+    return (
+      <BootSplash
+        color={colors.brand}
+        background={colors.bg}
+        textColor={colors.text}
+        mutedColor={colors.textSecondary}
+        error={bootError}
+      />
+    );
   }
 
   return (
@@ -104,11 +112,13 @@ export default function RootLayout() {
 /** Branded start screen: the logo fades in, then a soft breathing pulse. */
 function BootSplash({
   color,
+  background,
   textColor,
   mutedColor,
   error,
 }: {
   color: string;
+  background: string;
   textColor: string;
   mutedColor: string;
   error: string | null;
@@ -150,7 +160,9 @@ function BootSplash({
   }, [appear, breathe, float, letterAnims]);
 
   return (
-    <View style={styles.loading}>
+    // The start screen paints its own background, so the text never sits on a
+    // dark system window and disappears.
+    <View style={[styles.loading, { backgroundColor: background }]}>
       <Animated.View
         style={{
           opacity: appear,

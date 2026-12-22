@@ -3,7 +3,7 @@
     "name": "FRYZ",
     "slug": "fryz",
     "scheme": "fryz",
-    "version": "1.0.18",
+    "version": "1.0.19",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "com.fryz.pos",
-      "versionCode": 19,
+      "versionCode": 20,
       "adaptiveIcon": {
         "backgroundColor": "#232322",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -9,7 +9,7 @@ import { getBusiness, getSetting, getSyncSettings, setSetting, SETTING_KEYS, typ
 import { prettyDateTime } from '@/lib/dates';
 import { hasSecureSessionStorage, isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { resetFailedBackoff, syncQueueDetails } from '@/sync/supabaseEngine';
-import { syncCloudMembers } from '@/sync/supabaseSnapshot';
+import { pullShopSettings, syncCloudMembers } from '@/sync/supabaseSnapshot';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
@@ -35,6 +35,8 @@ export default function SyncScreen() {
   const [blockNote, setBlockNote] = useState<string | null>(null);
   const [memberSyncResult, setMemberSyncResult] = useState<string | null>(null);
   const [memberSyncBusy, setMemberSyncBusy] = useState(false);
+  const [pullBusy, setPullBusy] = useState(false);
+  const [pullMessage, setPullMessage] = useState<string | null>(null);
 
   const blockReason = !isSupabaseConfigured()
     ? 'add the Supabase URL and anon key to the app, then rebuild.'
@@ -277,6 +279,48 @@ export default function SyncScreen() {
         )}
         {cloudError ? <Txt variant="small" tone="error" style={{ marginTop: spacing.sm }}>{cloudError}</Txt> : null}
         {cloudMessage ? <Txt variant="small" tone="success" style={{ marginTop: spacing.sm }}>{cloudMessage}</Txt> : null}
+      </Card>
+
+      <SectionTitle title="Shop settings" />
+      <Card>
+        <Txt variant="small" tone="muted">
+          Copy the UPI IDs, the receipt text and the shop details from the newest cloud backup to this phone. Orders stay as they are on this phone.
+        </Txt>
+        <Button
+          title={pullBusy ? 'Getting settings…' : 'Get settings from cloud'}
+          icon="cloud-download-outline"
+          style={{ marginTop: spacing.md }}
+          loading={pullBusy}
+          disabled={pullBusy}
+          onPress={() => {
+            if (blockReason) {
+              setBlockNote(blockReason);
+              return;
+            }
+            setPullBusy(true);
+            setPullMessage(null);
+            void pullShopSettings()
+              .then(async (keys) => {
+                setPullMessage(
+                  keys.includes('upi')
+                    ? 'Done. This phone now has the cloud UPI ID.'
+                    : 'Done. This phone now has the cloud shop settings.',
+                );
+                await queryClient.invalidateQueries({ queryKey: ['upi'] });
+                await queryClient.invalidateQueries({ queryKey: ['business'] });
+                await queryClient.invalidateQueries({ queryKey: ['gst'] });
+                await queryClient.invalidateQueries({ queryKey: ['receipt'] });
+                await queryClient.invalidateQueries({ queryKey: ['printer'] });
+              })
+              .catch((e: unknown) => setPullMessage(e instanceof Error ? e.message : 'Could not get the settings.'))
+              .finally(() => setPullBusy(false));
+          }}
+        />
+        {pullMessage ? (
+          <Txt variant="small" tone="muted" style={{ marginTop: spacing.sm }}>
+            {pullMessage}
+          </Txt>
+        ) : null}
       </Card>
 
       <SectionTitle title="Public order page" />
