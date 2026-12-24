@@ -14,6 +14,20 @@ export type PushResult = {
   pullError?: string;
 };
 
+/** The phone cannot reach the cloud, for example on a weak mobile signal. */
+const NETWORK_HINT = 'No internet connection to the cloud. Check the phone network, then tap Sync now again.';
+
+function isNetworkFailure(message: string): boolean {
+  return /fetch failed|ConnectException|Network request failed|Unable to resolve host|UnknownHost|timed out|timeout/i.test(
+    message,
+  );
+}
+
+/** Short, plain words for the sync screen in place of a Java error. */
+export function readableSyncError(message: string): string {
+  return isNetworkFailure(message) ? NETWORK_HINT : message;
+}
+
 /**
  * A full SQLite snapshot is the cloud unit of work. It only runs once all
  * orders are finished, and local records are acknowledged only after Supabase
@@ -23,7 +37,26 @@ export async function pushPending(): Promise<PushResult> {
   const pending = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue');
   const total = pending?.n ?? 0;
   try {
-    const result = await uploadSupabaseSnapshot();
+    // A short drop in the mobile signal must not fail the whole sync. Try the
+    // upload three times, with a short wait between the tries.
+    let result: Awaited<ReturnType<typeof uploadSupabaseSnapshot>> | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3 && !result; attempt += 1) {
+      try {
+        result = await uploadSupabaseSnapshot();
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : '';
+        const stop =
+          attempt === 2 ||
+          !isNetworkFailure(message) ||
+          error instanceof SnapshotDeferredError ||
+          error instanceof SnapshotSetupError;
+        if (stop) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+      }
+    }
+    if (!result) throw lastError ?? new Error('Sync failed.');
     // The snapshot holds every local row. Clear any queue rows left behind so the
     // uploaded work never shows again in the sync queue.
     await run('DELETE FROM sync_queue');
@@ -32,15 +65,25 @@ export async function pushPending(): Promise<PushResult> {
     // phones then show the same menu and the same UPI IDs. A pull problem must
     // not fail the upload, so the error is kept in the queue log only.
     let pullError: string | undefined;
-    try {
-      await pullSharedData();
-    } catch (error) {
-      pullError = error instanceof Error ? error.message : 'Could not read the cloud menu.';
-      console.warn('Shared data pull failed:', pullError);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await pullSharedData();
+        pullError = undefined;
+        break;
+      } catch (error) {
+        pullError = readableSyncError(error instanceof Error ? error.message : 'Could not read the cloud menu.');
+        console.warn('Shared data pull failed:', pullError);
+        if (attempt === 0 && isNetworkFailure(pullError)) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          continue;
+        }
+        break;
+      }
     }
     return { ok: true, pushed: result.pushed, remaining: left?.n ?? 0, pullError };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Sync failed.';
+    const raw = error instanceof Error ? error.message : 'Sync failed.';
+    const message = readableSyncError(raw);
     if (error instanceof SnapshotDeferredError) {
       return { ok: false, pushed: 0, remaining: total, skipped: true, deferred: true, error: message };
     }
@@ -79,7 +122,7 @@ export async function syncStatus() {
     pending: pending?.n ?? 0,
     failed: failed?.n ?? 0,
     lastSyncAt: device?.last_sync_at ?? null,
-    lastError: lastError?.last_error ?? null,
+    lastError: lastError?.last_error ? readableSyncError(lastError.last_error) : null,
   };
 }
 

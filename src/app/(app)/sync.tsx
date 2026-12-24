@@ -8,7 +8,7 @@ import { Button, Card, Chip, Field, Header, Screen, SectionTitle, Txt } from '@/
 import { getBusiness, getSetting, getSyncSettings, setSetting, SETTING_KEYS, type SyncSettings } from '@/data/settings';
 import { prettyDateTime } from '@/lib/dates';
 import { hasSecureSessionStorage, isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { resetFailedBackoff, syncQueueDetails } from '@/sync/supabaseEngine';
+import { readableSyncError, resetFailedBackoff, syncQueueDetails } from '@/sync/supabaseEngine';
 import { pullSharedData, syncCloudMembers } from '@/sync/supabaseSnapshot';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
@@ -308,7 +308,9 @@ export default function SyncScreen() {
                 );
                 await queryClient.invalidateQueries();
               })
-              .catch((e: unknown) => setPullMessage(e instanceof Error ? e.message : 'Could not get the settings.'))
+              .catch((e: unknown) =>
+                setPullMessage(readableSyncError(e instanceof Error ? e.message : 'Could not get the settings.')),
+              )
               .finally(() => setPullBusy(false));
           }}
         />
