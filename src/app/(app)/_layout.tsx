@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pop } from '@/components/motion';
 import { useUpdateCheck } from '@/data/useUpdateCheck';
 import { getSetting, setSetting } from '@/data/settings';
-import { pullSharedData, sharedPullDue } from '@/sync/supabaseSnapshot';
+import { hasNewerCloudBackup, pullSharedData, sharedPullDue } from '@/sync/supabaseSnapshot';
 import { useSync } from '@/state/sync';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -83,8 +83,19 @@ function SyncBridge() {
       setOnline(online);
     });
     void sync();
+    // At 5 AM every phone uploads, so one round can miss a phone that uploads a
+    // minute later. This check runs on every tick and reads any backup that is
+    // still new, so all phones end with the same sales and the same reports.
+    const catchUp = async () => {
+      const state = useSync.getState();
+      if (!state.online || state.syncing) return;
+      if (!(await hasNewerCloudBackup())) return;
+      await pullSharedData();
+      await queryClient.invalidateQueries();
+      await state.refresh();
+    };
     // Auto sync at 5 AM. It uses the same lock as the manual button, so the two never overlap.
-    const maybeAutoSync = () => {
+    const autoSync = () => {
       const state = useSync.getState();
       if (!state.online) {
         void state.refresh();
@@ -123,6 +134,11 @@ function SyncBridge() {
           await state.refresh();
         })
         .catch(() => {});
+    };
+    const maybeAutoSync = () => {
+      void catchUp()
+        .catch(() => undefined)
+        .then(() => autoSync());
     };
     const timer = setInterval(maybeAutoSync, AUTO_SYNC_CHECK_MS);
     return () => {

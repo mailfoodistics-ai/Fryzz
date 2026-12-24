@@ -201,7 +201,7 @@ export default function SyncScreen() {
           The first sync links the cloud workspace by itself. It creates one for the owner when none exists.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
-          Auto sync runs once a day at 5 AM. It sends this phone's data up, then it brings the other phone's menu and settings down, so the owner and the manager see the same menu and the same settings. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
+          Auto sync runs once a day at 5 AM. It sends this phone's data up, then it brings the other phone's data down, so the owner and the manager see the same menu, the same sales and the same reports. Every five minutes the app also reads a backup that another phone put up after the last sync. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
           Sales stay on SQLite for rush-hour speed. A complete snapshot uploads only after every order is finished. When Supabase confirms it, those uploaded queue rows are removed from SQLite.

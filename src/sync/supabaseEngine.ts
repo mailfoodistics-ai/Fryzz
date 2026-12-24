@@ -1,6 +1,12 @@
 import { all, first, nowIso, run } from '@/db/client';
 import { getDeviceId } from '@/data/auth';
-import { pullSharedData, uploadSupabaseSnapshot, SnapshotDeferredError, SnapshotSetupError } from './supabaseSnapshot';
+import {
+  hasNewerCloudBackup,
+  pullSharedData,
+  uploadSupabaseSnapshot,
+  SnapshotDeferredError,
+  SnapshotSetupError,
+} from './supabaseSnapshot';
 import type { QueueEntry } from './queue';
 
 export type PushResult = {
@@ -106,6 +112,30 @@ export async function pushPending(): Promise<PushResult> {
     }
     return { ok: false, pushed: 0, remaining: total, error: message };
   }
+}
+
+/**
+ * Brings down every backup that this phone has not read yet. A phone that
+ * uploads a minute after this one is read on the next round, so both phones
+ * end the 5 AM sync with the same sales, stock and reports.
+ */
+export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
+  for (let round = 0; round < maxRounds; round += 1) {
+    try {
+      if (!(await hasNewerCloudBackup())) return;
+      await pullSharedData();
+    } catch (error) {
+      console.warn('Shared data pull failed:', error instanceof Error ? error.message : error);
+      return;
+    }
+  }
+}
+
+/** Upload this phone, then read every other phone. One sync unit for the app. */
+export async function syncAll(): Promise<PushResult> {
+  const result = await pushPending();
+  if (result.ok) await pullUntilCurrent();
+  return result;
 }
 
 export async function resetFailedBackoff(): Promise<void> {

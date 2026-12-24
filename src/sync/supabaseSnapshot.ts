@@ -394,11 +394,13 @@ async function applySharedRow(
  * variants and add-ons. Orders and logins stay on this phone. Every phone that
  * uses the same cloud workspace ends up with the same menu and the same settings.
  */
-export async function pullSharedData(): Promise<{ tables: number; rows: number }> {
-  const { workspaceId, business } = await resolveCloudWorkspace();
-
-  // Look at the newest backup of every phone from the last week. One phone
-  // uploads one complete copy, so the newest copy of each phone must meet.
+/**
+ * The newest complete backup of every other phone from the last week. This
+ * phone already holds its own copy, so its own backup is never listed.
+ */
+async function latestCloudRuns(
+  workspaceId: string,
+): Promise<{ latest: { deviceId: string; runId: string }[]; anyRun: boolean }> {
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const { data: runRows, error: runError } = await supabase
     .from('cloud_snapshot_runs')
@@ -410,18 +412,37 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
     .limit(20);
   if (runError) throw new SnapshotSetupError(`Could not read cloud backups: ${runError.message}`);
   const runs = (runRows ?? []) as { id: string; device_id: string; completed_at: string }[];
-  if (!runs.length) throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
-
-  // This phone already holds its own copy, so its own backup is never pulled.
   const deviceId = await getDeviceId();
-  const latestPerDevice: { deviceId: string; runId: string }[] = [];
+  const latest: { deviceId: string; runId: string }[] = [];
   const seen = new Set<string>();
   for (const run of runs) {
     if (seen.has(run.device_id)) continue;
     seen.add(run.device_id);
     if (run.device_id === deviceId) continue;
-    latestPerDevice.push({ deviceId: run.device_id, runId: run.id });
-    if (latestPerDevice.length >= 3) break;
+    latest.push({ deviceId: run.device_id, runId: run.id });
+    if (latest.length >= 3) break;
+  }
+  return { latest, anyRun: runs.length > 0 };
+}
+
+/**
+ * True when another phone uploaded a backup that this phone has not read yet.
+ * The 5 AM sync uses this after its upload, because the other phones upload in
+ * the same minute and one round can miss them.
+ */
+export async function hasNewerCloudBackup(): Promise<boolean> {
+  const { workspaceId } = await resolveCloudWorkspace();
+  const { latest } = await latestCloudRuns(workspaceId);
+  const pulled = await getSetting<Record<string, string>>('shared_pull_runs', {});
+  return latest.some((run) => pulled[run.deviceId] !== run.runId);
+}
+
+export async function pullSharedData(): Promise<{ tables: number; rows: number }> {
+  const { workspaceId, business } = await resolveCloudWorkspace();
+
+  const { latest: latestPerDevice, anyRun } = await latestCloudRuns(workspaceId);
+  if (!anyRun) {
+    throw new SnapshotSetupError('The cloud has no complete backup yet. Upload one from the owner phone first.');
   }
 
   // A phone that has not uploaded since the last pull has nothing new. Skip it,

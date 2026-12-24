@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { pushPending, syncStatus } from '@/sync/supabaseEngine';
+import { syncAll, syncStatus } from '@/sync/supabaseEngine';
 
 type SyncState = {
   online: boolean;
@@ -45,7 +45,7 @@ export const useSync = create<SyncState>()((set, get) => ({
     try {
       for (;;) {
         set({ syncAgain: false });
-        const result = await pushPending();
+        const result = await syncAll();
         const status = await syncStatus();
         set({
           pending: status.pending,
