@@ -35,6 +35,10 @@ export default function RootLayout() {
     (async () => {
       try {
         await initDatabase();
+        // One-time clear for the move from testing to real use. The login, the
+        // shop details, the printer and the cloud link stay.
+        const { resetLocalDataOnce, clearCloudSnapshots } = await import('@/db/reset');
+        const cleared = await resetLocalDataOnce();
         const business = await getBusiness();
         if (!active) return;
         setConfigured(!!business);
@@ -46,6 +50,7 @@ export default function RootLayout() {
         }
         if (!active) return;
         setReady(true);
+        if (cleared) void clearCloudSnapshots();
         // Theme preference is stored in business settings.
         if (business) {
           const { getSetting } = await import('@/data/settings');

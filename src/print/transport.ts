@@ -129,16 +129,14 @@ export async function printBytes(bytes: Uint8Array, address: string | null): Pro
     return { printed: false, reason: 'This build has no Bluetooth printer driver. Rebuild the app to add it.' };
   }
   if (!address) {
-    return { printed: false, reason: 'No printer selected. Pick your printer in Settings → Printer.' };
+    return { printed: false, reason: 'Please connect printer.' };
   }
-  let lastError: unknown = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await connectPrinter(address);
       await writeInChunks(driver, bytes);
       return { printed: true };
-    } catch (error) {
-      lastError = error;
+    } catch {
       // A stale socket is the usual cause. Drop it and try one more time.
       try {
         if (driver.isConnected()) driver.disconnect();
@@ -148,5 +146,7 @@ export async function printBytes(bytes: Uint8Array, address: string | null): Pro
       await new Promise((resolve) => setTimeout(resolve, 600));
     }
   }
-  return { printed: false, reason: lastError instanceof Error ? lastError.message : 'Print failed.' };
+  // The printer is switched off, out of range, or not paired. The bill stays on
+  // screen and the cashier reads one plain line.
+  return { printed: false, reason: 'Please connect printer.' };
 }

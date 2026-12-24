@@ -5,6 +5,7 @@ import { Button, Sheet, Txt } from '@/components/ui';
 import { buildReceiptContext, printOrder, receiptNodes } from '@/print/print';
 import type { ReceiptContext } from '@/print/templates';
 import { shareTextFile } from '@/lib/exports';
+import { getPrinterSettings } from '@/data/settings';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { ReceiptView } from './ReceiptPreview';
@@ -48,10 +49,15 @@ export function ReceiptSheet({
     };
   }, [orderId, visible]);
 
+  // Print by itself only when a printer is saved on this phone. With no printer
+  // the bill just shows, so the cashier is never stuck on a print screen.
   useEffect(() => {
-    if (visible && autoPrint && orderId && ctx && !printing && !message) {
-      void handlePrint();
-    }
+    if (!(visible && autoPrint && orderId && ctx && !printing && !message)) return;
+    void getPrinterSettings()
+      .then((printer) => {
+        if (printer?.address) void handlePrint();
+      })
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, visible, autoPrint]);
 
@@ -109,7 +115,7 @@ export function ReceiptSheet({
           {message ? (
             <View style={{ flexDirection: 'row', gap: 8, backgroundColor: colors.bgSecondary, borderRadius: 12, padding: spacing.md }}>
               <Ionicons name="information-circle-outline" size={18} color={colors.textSecondary} />
-              <Txt variant="small" tone="muted" style={{ flex: 1 }}>
+              <Txt variant="small" tone={message === 'Please connect printer.' ? 'warning' : 'muted'} style={{ flex: 1 }}>
                 {message}
               </Txt>
             </View>

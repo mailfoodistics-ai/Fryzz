@@ -63,9 +63,28 @@ export function receiptPreviewText(ctx: ReceiptContext, template: 'token' | 'bil
   return renderText(nodes, ctx.paperWidth === 80 ? 48 : 32);
 }
 
+/** No printer, or the printer will not answer. The bill still shows on screen. */
+export const CONNECT_PRINTER = 'Please connect printer.';
+
+/** A Bluetooth printer that does not answer must not freeze the bill screen. */
+const PRINT_TIMEOUT_MS = 15_000;
+
+async function withTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const guard = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), PRINT_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([work, guard]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Prints a token or bill. Safe to call repeatedly: reprints never create a
- * new transaction or a new invoice.
+ * new transaction or a new invoice. With no printer the bill shows on screen
+ * and the result asks for a printer.
  */
 export async function printOrder(
   orderId: string,
@@ -86,9 +105,12 @@ export async function printOrder(
       preview,
     };
   }
+  if (!printer.address) {
+    return { printed: false, reason: CONNECT_PRINTER, preview };
+  }
 
   const bytes = buildEscPos(receiptNodes(ctx, template), ctx.paperWidth);
-  const result = await printBytes(bytes, printer.address);
+  const result = await withTimeout(printBytes(bytes, printer.address), { printed: false, reason: CONNECT_PRINTER });
   if (result.printed) await markPrinted(orderId);
   return { ...result, preview };
 }
