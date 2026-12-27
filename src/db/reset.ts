@@ -1,5 +1,5 @@
 import { all, nowIso, run, transaction } from './client';
-import { getSetting, setSetting } from '@/data/settings';
+import { getBusiness, getSetting, setSetting } from '@/data/settings';
 
 /**
  * A one-time clear of the shop data, for the move from testing to real use.
@@ -30,6 +30,21 @@ export async function localDataWasReset(): Promise<boolean> {
 /** Clears every table that holds shop data. Runs once, on this phone. */
 export async function resetLocalDataOnce(): Promise<boolean> {
   if (await localDataWasReset()) return false;
+
+  // A fresh install has no shop yet, so there is nothing to clear. Mark the
+  // clear as done without needing a business row. Without this, a reinstall
+  // stopped at the start screen with "Business not configured".
+  const business = await getBusiness();
+  if (!business) {
+    const now = nowIso();
+    await run(
+      `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES ('', ?, ?, ?)
+       ON CONFLICT(business_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      [RESET_FLAG, JSON.stringify(now), now],
+    );
+    return false;
+  }
+
   const tables = await all<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
   );

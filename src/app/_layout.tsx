@@ -39,7 +39,14 @@ export default function RootLayout() {
         // One-time clear for the move from testing to real use. The login, the
         // shop details, the printer and the cloud link stay.
         const { resetLocalDataOnce, clearCloudSnapshots } = await import('@/db/reset');
-        const cleared = await resetLocalDataOnce();
+        // A failed clear must never stop the app from opening. The phone can
+        // still use its own data, and setup can start.
+        let cleared = false;
+        try {
+          cleared = await resetLocalDataOnce();
+        } catch (error) {
+          console.warn('Data reset skipped:', error instanceof Error ? error.message : error);
+        }
         const business = await getBusiness();
         if (!active) return;
         setConfigured(!!business);
