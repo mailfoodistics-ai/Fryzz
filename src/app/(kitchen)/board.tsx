@@ -99,14 +99,9 @@ export default function KitchenBoardScreen() {
         title="Kitchen"
         subtitle={all.length ? `${all.length} orders · ${makeQty} to make` : 'Nothing to make'}
         right={
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <Pressable onPress={() => void refresh()} hitSlop={8}>
-              <Ionicons name="refresh-outline" size={22} color={colors.text} />
-            </Pressable>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Text style={{ fontFamily: font.bold, fontSize: 20, color: colors.text }}>{makeQty}</Text>
-              <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary }}>PORTIONS</Text>
-            </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={{ fontFamily: font.bold, fontSize: 20, color: colors.text }}>{makeQty}</Text>
+            <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary }}>PORTIONS</Text>
           </View>
         }
       />

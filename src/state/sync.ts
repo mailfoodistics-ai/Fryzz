@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { syncAll, syncStatus } from '@/sync/supabaseEngine';
+import { syncAll, syncStatus, type PushResult } from '@/sync/supabaseEngine';
 
 type SyncState = {
   online: boolean;
@@ -50,7 +50,19 @@ export const useSync = create<SyncState>()((set, get) => ({
     try {
       for (;;) {
         set({ syncAgain: false });
-        const result = await syncAll();
+        // A sync must never hang the app. If it takes too long, stop it and
+        // show the error instead of spinning forever.
+        const result = await Promise.race([
+          syncAll(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Sync timed out. Check your internet.')), 15_000),
+          ),
+        ]).catch((error) => ({
+          ok: false,
+          pushed: 0,
+          remaining: 0,
+          error: error instanceof Error ? error.message : 'Sync failed.',
+        })) as PushResult;
         const status = await syncStatus();
         set({
           pending: status.pending,
