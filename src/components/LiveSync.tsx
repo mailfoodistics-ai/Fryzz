@@ -89,9 +89,13 @@ export function LiveSync() {
   useEffect(() => onLocalWrite((tables) => requestPushSoon(tables)), []);
 
   useEffect(() => {
+    // Start online. NetInfo updates this in a moment.
+    useSync.getState().setOnline(true);
     void useSync.getState().refresh();
     const unsubscribe = NetInfo.addEventListener((state) => {
-      const online = state.isConnected === true && state.isInternetReachable !== false;
+      // Treat the phone as online unless the network clearly says no. A null
+      // answer from NetInfo must not turn the app off.
+      const online = state.isConnected !== false && state.isInternetReachable !== false;
       const was = useSync.getState().online;
       useSync.getState().setOnline(online);
       // The internet is back. Read what this phone missed while offline.
