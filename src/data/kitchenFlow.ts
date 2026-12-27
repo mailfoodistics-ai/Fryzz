@@ -83,7 +83,8 @@ async function tokensWhere(statuses: string[]): Promise<FlowToken[]> {
 export async function tokenById(orderId: string): Promise<FlowToken | null> {
   const cloud = await tokensFromCloud().catch(() => null);
   if (cloud) return cloud.find((t) => t.id === orderId) ?? null;
-  return null;
+  const tokens = await loadTokens('o.id = ?', [orderId]);
+  return tokens[0] ?? null;
 }
 
 async function loadTokens(where: string, params: (string | number)[]): Promise<FlowToken[]> {
@@ -154,8 +155,7 @@ const LIVE = ['open', 'preparing', 'ready'];
 export async function liveTokens(): Promise<FlowToken[]> {
   const cloud = await tokensFromCloud().catch(() => null);
   if (cloud) return cloud;
-  // No cloud answer: the phone is offline or not signed in.
-  return [];
+  return tokensWhere(LIVE);
 }
 
 /** Work for the kitchen: orders that are not fully made yet. A token that the
@@ -165,7 +165,8 @@ export async function kitchenBoard(): Promise<FlowToken[]> {
   // local sync is broken or slow.
   const cloud = await tokensFromCloud().catch(() => null);
   if (cloud) return cloud.filter((token) => token.makeQty > 0);
-  return [];
+  const tokens = await tokensWhere(LIVE);
+  return tokens.filter((token) => token.makeQty > 0);
 }
 
 /**
