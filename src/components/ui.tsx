@@ -651,7 +651,10 @@ export function Sheet({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose} statusBarTranslucent>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        // Padding works on Android too. A translucent modal does not resize
+        // with the keyboard, so the fields must move up above it.
+        behavior="padding"
+        keyboardVerticalOffset={0}
         style={{ flex: 1, backgroundColor: 'rgba(20,22,20,0.45)', justifyContent: 'flex-end' }}
       >
         <Pressable style={{ flex: 1 }} onPress={onClose} accessibilityLabel="Close sheet" />
@@ -675,8 +678,11 @@ export function Sheet({
           ) : null}
           <ScrollView
             style={{ paddingHorizontal: spacing.lg }}
-            contentContainerStyle={{ paddingBottom: spacing.lg, paddingTop: spacing.sm }}
+            // Extra room below the last field, so the keyboard never covers it.
+            contentContainerStyle={{ paddingBottom: spacing.xxxl, paddingTop: spacing.sm }}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
             showsVerticalScrollIndicator={false}
           >
             {children}

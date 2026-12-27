@@ -26,6 +26,9 @@ const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName 
   { name: 'more', title: 'More', icon: 'menu-outline', activeIcon: 'menu' },
 ];
 
+/** The owner gets a business-only set of tabs: no billing and no kitchen. */
+const OWNER_TABS = ['home', 'orders', 'more'];
+
 const HIDDEN_ROUTES = [
   'history',
   'inventory',
@@ -55,6 +58,8 @@ const HIDDEN_ROUTES = [
   'recipe/[id]',
   'employee/[id]',
 ];
+
+const ALL_ROUTES = [...TABS.map((tab) => tab.name), ...HIDDEN_ROUTES];
 
 
 /**
@@ -111,6 +116,10 @@ export default function AppLayout() {
 
 function PhoneLayout() {
   const { colors } = useTheme();
+  const role = useAuth((state) => state.user?.role);
+  const isOwner = role === 'admin';
+  const tabs = isOwner ? TABS.filter((tab) => OWNER_TABS.includes(tab.name)) : TABS;
+  const hidden = ALL_ROUTES.filter((name) => !tabs.some((tab) => tab.name === name));
   return (
     <>
       <LiveSync />
@@ -165,12 +174,12 @@ function PhoneLayout() {
           ),
         }}
       >
-        {TABS.map((tab) => (
+        {tabs.map((tab) => (
           <Tabs.Screen
             key={tab.name}
             name={tab.name}
             options={{
-              title: tab.title,
+              title: tab.name === 'orders' ? 'Ended' : tab.title,
               tabBarIcon: ({ color, focused }) =>
                 tab.name === 'billing' ? (
                   <View
@@ -193,7 +202,7 @@ function PhoneLayout() {
             }}
           />
         ))}
-        {HIDDEN_ROUTES.map((route) => (
+        {hidden.map((route) => (
           <Tabs.Screen key={route} name={route} options={{ href: null }} />
         ))}
       </Tabs>
@@ -207,15 +216,27 @@ function TabletLayout() {
   const router = useRouter();
   const pathname = usePathname();
 
-  const items: { path: string; title: string; icon: IconName }[] = [
-    { path: '/home', title: 'Home', icon: 'home-outline' },
-    { path: '/billing', title: 'Billing', icon: 'add-circle-outline' },
-    { path: '/orders', title: 'Live', icon: 'receipt-outline' },
-    { path: '/kitchen', title: 'Kitchen', icon: 'flame-outline' },
-    { path: '/history', title: 'History', icon: 'time-outline' },
-    { path: '/inventory', title: 'Stock', icon: 'cube-outline' },
-    { path: '/more', title: 'More', icon: 'menu-outline' },
-  ];
+  const role = useAuth((state) => state.user?.role);
+  const isOwner = role === 'admin';
+  const items: { path: string; title: string; icon: IconName }[] = isOwner
+    ? [
+        { path: '/home', title: 'Home', icon: 'home-outline' },
+        { path: '/orders', title: 'Ended', icon: 'receipt-outline' },
+        { path: '/dashboard', title: 'Business', icon: 'grid-outline' },
+        { path: '/reports', title: 'Reports', icon: 'bar-chart-outline' },
+        { path: '/menu', title: 'Menu', icon: 'fast-food-outline' },
+        { path: '/staff', title: 'Staff', icon: 'key-outline' },
+        { path: '/more', title: 'More', icon: 'menu-outline' },
+      ]
+    : [
+        { path: '/home', title: 'Home', icon: 'home-outline' },
+        { path: '/billing', title: 'Billing', icon: 'add-circle-outline' },
+        { path: '/orders', title: 'Ended', icon: 'receipt-outline' },
+        { path: '/kitchen', title: 'Kitchen', icon: 'flame-outline' },
+        { path: '/history', title: 'History', icon: 'time-outline' },
+        { path: '/inventory', title: 'Stock', icon: 'cube-outline' },
+        { path: '/more', title: 'More', icon: 'menu-outline' },
+      ];
 
   return (
     <View style={{ flex: 1, flexDirection: 'row', backgroundColor: colors.bg }}>

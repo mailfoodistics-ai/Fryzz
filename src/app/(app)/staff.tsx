@@ -201,7 +201,7 @@ export default function StaffScreen() {
         </Txt>
       ) : null}
 
-      <Sheet visible={addOpen} onClose={() => setAddOpen(false)} title="Add staff login" footer={<Button title="Add staff login" onPress={() => void save()} loading={busy} />}>
+      <Sheet visible={addOpen} onClose={() => setAddOpen(false)} title="Add staff login" tall footer={<Button title="Add staff login" onPress={() => void save()} loading={busy} />}>
         <Field label="Name" value={name} onChangeText={setName} placeholder="Staff name" />
         <Txt variant="smallStrong" style={{ marginBottom: spacing.xs }}>Role</Txt>
         <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>

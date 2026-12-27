@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { all, first, nowIso, run } from '@/db/client';
 import { hashPin, randomSalt, uuid } from '@/lib/ids';
 import { ADMIN_PERMISSIONS, KITCHEN_PERMISSIONS, MANAGER_PERMISSIONS, WAITER_PERMISSIONS } from '@/lib/permissions';
-import type { StaffRole } from '@/lib/roles';
+import { roleLabel, type StaffRole } from '@/lib/roles';
 import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { getBusiness, getSetting, requireBusiness, setSetting } from './settings';
 
@@ -95,8 +95,20 @@ export async function createUser(input: {
 }): Promise<CreateUserResult> {
   validateAccount({ email: input.email, password: input.password });
   const email = normalizeEmail(input.email);
-  const existing = await first<{ id: string }>('SELECT id FROM users WHERE lower(email) = ? AND active = 1', [email]);
-  if (existing) throw new Error('An account with this email already exists.');
+  if (input.signUpCloud && !isSupabaseConfigured()) {
+    throw new Error('The cloud login is not set up in this build. Install the newest FRYZ from the website.');
+  }
+  // Any row with this email blocks a second login, active or not.
+  const existing = await first<{ id: string; name: string; role: StaffRole; active: number }>(
+    'SELECT id, name, role, active FROM users WHERE lower(email) = ?',
+    [email],
+  );
+  if (existing) {
+    const who = `${existing.name} (${roleLabel(existing.role)}${existing.active ? '' : ', inactive'})`;
+    throw new Error(
+      `${email} already belongs to ${who} in this cart. Use a different email, or open that account in Staff and delete it first.`,
+    );
+  }
 
   let notice: string | null = null;
   let warning: string | null = null;
@@ -104,7 +116,7 @@ export async function createUser(input: {
   if (input.signUpCloud && isSupabaseConfigured()) {
     const cloud = await cloudSignUpAccount(email, input.password);
     notice = cloud.existing
-      ? `Supabase already had an account for ${email}.`
+      ? `Supabase already had an account for ${email}. The person must sign in with the password they used before.`
       : cloud.needsVerification
         ? `Supabase sent a verification email to ${email}. The manager must verify it before they can log in.`
         : `Supabase account created for ${email}.`;
@@ -115,11 +127,19 @@ export async function createUser(input: {
   const hash = await hashPin(input.password, salt);
   const id = uuid();
   const now = nowIso();
-  await run(
-    `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
-    [id, input.businessId, input.name, email, input.phone ?? null, input.role, hash, salt, now, now],
-  );
+  try {
+    await run(
+      `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
+      [id, input.businessId, input.name, email, input.phone ?? null, input.role, hash, salt, now, now],
+    );
+  } catch (error) {
+    const text = error instanceof Error ? error.message : '';
+    if (/UNIQUE|constraint/i.test(text)) {
+      throw new Error(`${email} is already in this cart. Open Staff to see who uses it, or use a different email.`);
+    }
+    throw error;
+  }
   await run(
     `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
     [uuid(), input.businessId, input.role, now],

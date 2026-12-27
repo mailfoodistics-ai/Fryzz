@@ -8,6 +8,7 @@ import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Sheet, T
 import { liveTokens, type LiveToken } from '@/data/kitchenFlow';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
+import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
 
@@ -28,6 +29,9 @@ export default function WaiterTokensScreen() {
   const router = useRouter();
   const [openToken, setOpenToken] = useState<LiveToken | null>(null);
   const [receiptFor, setReceiptFor] = useState<string | null>(null);
+  const sync = useSync((state) => state.sync);
+  const syncing = useSync((state) => state.syncing);
+  const pending = useSync((state) => state.pending);
 
   // The waiter phone reads the local database. The live sync fills it from the
   // cloud, and this short refetch shows new orders and kitchen taps fast.
@@ -39,6 +43,16 @@ export default function WaiterTokensScreen() {
   return (
     <Screen padded scroll>
       <Header title="Live tokens" subtitle={tokens.data?.length ? `${tokens.data.length} open` : 'No open tokens'} />
+
+      <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
+        <WaiterAction icon="add-circle" label="New order" accent onPress={() => router.push('/new' as never)} />
+        <WaiterAction icon="checkmark-done" label={`Serve${ready.length ? ` · ${ready.length}` : ''}`} onPress={() => router.push('/serve' as never)} />
+        <WaiterAction
+          icon="cloud-upload-outline"
+          label={syncing ? 'Syncing' : pending > 0 ? `${pending} to send` : 'Sync'}
+          onPress={() => void sync()}
+        />
+      </View>
 
       {ready.length ? (
         <Pressable onPress={() => router.push('/serve' as never)} accessibilityRole="button" style={{ marginBottom: spacing.md }}>
@@ -167,5 +181,48 @@ export default function WaiterTokensScreen() {
         />
       ) : null}
     </Screen>
+  );
+}
+
+/** One big tile, so the waiter reaches the main task in one tap. */
+function WaiterAction({
+  icon,
+  label,
+  onPress,
+  accent,
+}: {
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  onPress: () => void;
+  accent?: boolean;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flex: 1,
+        minHeight: 74,
+        borderRadius: radius.lg,
+        backgroundColor: accent ? colors.brand : colors.card,
+        borderWidth: accent ? 0 : 1,
+        borderColor: colors.border,
+        padding: spacing.sm,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        opacity: pressed ? 0.85 : 1,
+      })}
+    >
+      <Ionicons name={icon} size={22} color={accent ? '#202321' : colors.brandDark} />
+      <Text
+        style={{ fontFamily: font.semibold, fontSize: 11, color: accent ? '#202321' : colors.text, textAlign: 'center' }}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 }

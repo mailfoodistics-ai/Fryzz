@@ -41,7 +41,7 @@ export default function HomeScreen() {
 
   const business = useQuery({ queryKey: ['business'], queryFn: getBusiness });
   const gst = useQuery({ queryKey: ['gst'], queryFn: getGstSettings });
-  const active = useQuery({ queryKey: ['activeOrders'], queryFn: activeOrders });
+  const active = useQuery({ queryKey: ['activeOrders'], queryFn: activeOrders, enabled: !isAdmin });
   // Asked again every two minutes, so a new release shows while Home is open.
   const updateCheck = useUpdateCheck();
 
@@ -60,6 +60,7 @@ export default function HomeScreen() {
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['activeOrders'] });
+    await queryClient.invalidateQueries({ queryKey: ['endedOrders'] });
     await syncState.refresh();
   };
 
@@ -81,14 +82,25 @@ export default function HomeScreen() {
   const hour = now.getUTCHours() + 5.5;
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
-  const quickActions: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; onPress: () => void; accent?: boolean }[] = [
-    { label: 'New Bill', icon: 'add-circle' as const, onPress: () => router.push('/billing'), accent: true },
-    { label: 'Kitchen', icon: 'flame-outline' as const, onPress: () => router.push('/kitchen') },
-    { label: 'Live Orders', icon: 'receipt-outline' as const, onPress: () => router.push('/orders') },
-    { label: 'History', icon: 'time-outline' as const, onPress: () => router.push('/history') },
-    { label: 'Add Expense', icon: 'wallet-outline' as const, onPress: () => router.push('/expenses') },
-    { label: 'Add Stock', icon: 'cube-outline' as const, onPress: () => router.push('/purchases') },
-  ];
+  // The owner phone is about the business: reports, staff, menu and stock.
+  // Billing and the kitchen queue stay on the manager phone.
+  const quickActions: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; onPress: () => void; accent?: boolean }[] = isAdmin
+    ? [
+        { label: 'Business', icon: 'grid-outline' as const, onPress: () => router.push('/dashboard'), accent: true },
+        { label: 'Reports', icon: 'bar-chart-outline' as const, onPress: () => router.push('/reports') },
+        { label: 'Staff', icon: 'key-outline' as const, onPress: () => router.push('/staff') },
+        { label: 'Menu', icon: 'fast-food-outline' as const, onPress: () => router.push('/menu') },
+        { label: 'Ended bills', icon: 'receipt-outline' as const, onPress: () => router.push('/orders') },
+        { label: 'Expenses', icon: 'wallet-outline' as const, onPress: () => router.push('/expenses') },
+      ]
+    : [
+        { label: 'New Bill', icon: 'add-circle' as const, onPress: () => router.push('/billing'), accent: true },
+        { label: 'Kitchen', icon: 'flame-outline' as const, onPress: () => router.push('/kitchen') },
+        { label: 'Ended bills', icon: 'receipt-outline' as const, onPress: () => router.push('/orders') },
+        { label: 'History', icon: 'time-outline' as const, onPress: () => router.push('/history') },
+        { label: 'Add Expense', icon: 'wallet-outline' as const, onPress: () => router.push('/expenses') },
+        { label: 'Add Stock', icon: 'cube-outline' as const, onPress: () => router.push('/purchases') },
+      ];
 
   const awaiting = (active.data ?? []).filter((order) => order.payment_status !== 'paid');
   const query = tokenSearch.replace(/\D/g, '');
@@ -147,6 +159,8 @@ export default function HomeScreen() {
           </View>
 
 
+          {isAdmin ? null : (
+          <>
           <SectionTitle
             title="Payments awaiting"
             action={
@@ -230,6 +244,34 @@ export default function HomeScreen() {
               </View>
             ) : null}
           </Card>
+          </>
+          )}
+          {isAdmin ? (
+            <>
+              <SectionTitle title="Business at a glance" />
+              <Card>
+                <Txt variant="small" tone="muted">
+                  Open tokens and payments stay on the manager, waiter and kitchen phones. This phone shows the
+                  finished bills, the reports and the staff.
+                </Txt>
+                <Pressable
+                  onPress={() => router.push('/dashboard')}
+                  accessibilityRole="button"
+                  style={({ pressed }) => ({
+                    marginTop: spacing.md,
+                    backgroundColor: colors.brand,
+                    borderRadius: radius.md,
+                    minHeight: 46,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: pressed ? 0.85 : 1,
+                  })}
+                >
+                  <Text style={{ fontFamily: font.semibold, fontSize: 14, color: '#202321' }}>Open business dashboard</Text>
+                </Pressable>
+              </Card>
+            </>
+          ) : null}
 
           <View style={{ height: spacing.xl }} />
           <Txt variant="small" tone="muted" align="center">

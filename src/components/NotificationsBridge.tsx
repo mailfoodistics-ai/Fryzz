@@ -57,7 +57,8 @@ export function NotificationsBridge() {
   const tokens = useQuery({
     queryKey: ['liveTokens'],
     queryFn: liveTokens,
-    refetchInterval: 4000,
+    // The owner does not serve tokens, so a slower read keeps the phone light.
+    refetchInterval: role === 'admin' ? 15000 : role === 'manager' ? 8000 : 4000,
     enabled: !!user,
   });
 
