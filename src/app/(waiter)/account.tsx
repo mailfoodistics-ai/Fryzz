@@ -7,6 +7,7 @@ export default function WaiterMoreScreen() {
       hint="Orders, tokens and cloud sync"
       historyHref="/(waiter)/history"
       updatesHref="/(waiter)/updates"
+      printerHref="/(waiter)/printer"
     />
   );
 }

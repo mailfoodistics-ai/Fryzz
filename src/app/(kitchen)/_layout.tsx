@@ -82,6 +82,7 @@ export default function KitchenLayout() {
           />
         ))}
         <Tabs.Screen name="updates" options={{ href: null }} />
+        <Tabs.Screen name="printer" options={{ href: null }} />
       </Tabs>
     </View>
   );

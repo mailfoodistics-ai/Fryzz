@@ -18,7 +18,7 @@ const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName 
 ];
 
 /** The other waiter pages sit behind the quick action buttons, not the bar. */
-const HIDDEN = ['new', 'serve', 'bill', 'history', 'token', 'updates'];
+const HIDDEN = ['new', 'serve', 'bill', 'history', 'token', 'updates', 'printer'];
 
 export default function WaiterLayout() {
   const { colors } = useTheme();

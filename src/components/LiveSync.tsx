@@ -6,6 +6,8 @@ import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
 import { cloudRowsAvailable } from '@/sync/cloudRows';
+import { onLiveChange } from '@/sync/livePing';
+import { pullChangesNow } from '@/sync/supabaseEngine';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 
@@ -26,6 +28,10 @@ export function LiveSync() {
   useEffect(() => {
     if (!syncing) void queryClient.invalidateQueries();
   }, [syncing, queryClient]);
+
+  // New rows can land in the middle of a sync. Read the screens again at once,
+  // so the waiter sees the kitchen tap without waiting for the upload.
+  useEffect(() => onLiveChange(() => void queryClient.invalidateQueries()), [queryClient]);
 
   useEffect(() => {
     void useSync.getState().refresh();
@@ -65,9 +71,12 @@ export function LiveSync() {
           { event: '*', schema: 'public', table: 'cloud_rows', filter: `business_id=eq.${workspaceId}` },
           () => {
             if (timer) clearTimeout(timer);
+            // A short wait joins a burst of writes into one download.
             timer = setTimeout(() => {
-              const state = useSync.getState();
-              if (state.online && !state.syncing) void state.sync();
+              if (!useSync.getState().online) return;
+              // Read the changed rows straight away. A full sync, with the
+              // upload, runs on the timer and must not hold this back.
+              void pullChangesNow();
             }, 120);
           },
         )

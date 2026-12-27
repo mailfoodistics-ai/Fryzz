@@ -7,6 +7,7 @@ export default function KitchenMoreScreen() {
       hint="Work queue and cloud sync"
       historyHref="/(kitchen)/history"
       updatesHref="/(kitchen)/updates"
+      printerHref="/(kitchen)/printer"
     />
   );
 }

@@ -18,11 +18,13 @@ export function StaffMore({
   hint,
   historyHref,
   updatesHref,
+  printerHref,
 }: {
   title: string;
   hint: string;
   historyHref: string;
   updatesHref: string;
+  printerHref: string;
 }) {
   const { colors } = useTheme();
   const router = useRouter();
@@ -62,6 +64,12 @@ export function StaffMore({
           title="History"
           subtitle="Closed bills and reprint"
           onPress={() => router.push(historyHref as never)}
+        />
+        <ListRow
+          icon="print-outline"
+          title="Printer"
+          subtitle="Connect a Bluetooth printer and test it"
+          onPress={() => router.push(printerHref as never)}
         />
         <ListRow
           icon="cloud-download-outline"

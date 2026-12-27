@@ -2,6 +2,7 @@ import { all, first, nowIso, run, transaction } from '@/db/client';
 import { getSetting, setSetting } from '@/data/settings';
 import { getDeviceId } from '@/data/auth';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { pingLiveChange } from './livePing';
 import { applySharedRow } from './supabaseSnapshot';
 
 /**
@@ -201,7 +202,9 @@ export async function pushCloudRows(): Promise<number> {
   }
 
   await setSetting(HASH_KEY, next);
-  await acknowledgePush();
+  // With nothing to send there is nothing to clear. Skipping this keeps a
+  // quiet round short.
+  if (batch.length) await acknowledgePush();
   return batch.length;
 }
 
@@ -225,8 +228,19 @@ export async function hasPulledCloudRows(): Promise<boolean> {
   return !!(await getSetting<string | null>(PULLED_KEY, null));
 }
 
+/** One pull at a time. A realtime signal and the timer may ask together. */
+let pulling: Promise<number> | null = null;
+
+export function pullCloudRows(): Promise<number> {
+  if (pulling) return pulling;
+  pulling = pullCloudRowsOnce().finally(() => {
+    pulling = null;
+  });
+  return pulling;
+}
+
 /** Reads the cloud rows this phone has not seen yet, oldest first. */
-export async function pullCloudRows(): Promise<number> {
+async function pullCloudRowsOnce(): Promise<number> {
   const businessId = await workspaceId();
   const business = await first<{ id: string }>('SELECT id FROM businesses ORDER BY created_at LIMIT 1');
   if (!business) return 0;
@@ -265,6 +279,9 @@ export async function pullCloudRows(): Promise<number> {
         }
       }
     });
+    // New rows are on the phone now. Let the screens read them at once,
+    // before the upload of this phone's own work starts.
+    if (applied > 0) pingLiveChange();
     const last = page[page.length - 1]?.updated_at;
     if (last && (!newest || last > newest)) newest = last;
     if (page.length < PAGE) break;
