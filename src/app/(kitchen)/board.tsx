@@ -2,8 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Txt } from '@/components/ui';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Button, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
 import { addMade, finishItem, finishToken, kitchenBoard, kitchenDemand, type FlowToken } from '@/data/kitchenFlow';
 import { formatToken } from '@/lib/token';
 import { useAuth } from '@/state/auth';
@@ -17,10 +17,12 @@ function clock(value: string): string {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+type Filter = 'all' | 'new' | 'making';
+
 /**
- * One kitchen screen. The top card says what to make in total. The token cards
- * below say who gets what: item name, quantity, token number, and the buttons
- * to mark part or all of an item as made.
+ * The kitchen board. It keeps the small space: the total to make sits in one
+ * row of pills, and the orders fill two columns with a +1 and an All button on
+ * every item. A cook can read 100 tokens without long scrolling.
  */
 export default function KitchenBoardScreen() {
   const { colors } = useTheme();
@@ -29,16 +31,18 @@ export default function KitchenBoardScreen() {
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
 
-  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 4000 });
-  const demand = useQuery({ queryKey: ['kitchenDemand'], queryFn: kitchenDemand, refetchInterval: 4000 });
+  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 1500 });
+  const demand = useQuery({ queryKey: ['kitchenDemand'], queryFn: kitchenDemand, refetchInterval: 1500 });
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });
     await queryClient.invalidateQueries({ queryKey: ['kitchenDemand'] });
     await queryClient.invalidateQueries({ queryKey: ['liveTokens'] });
-    await queryClient.invalidateQueries({ queryKey: ['serveTokens'] });
     await queryClient.invalidateQueries({ queryKey: ['billTokens'] });
+    await queryClient.invalidateQueries({ queryKey: ['serveTokens'] });
+    await queryClient.invalidateQueries({ queryKey: ['staffHistory'] });
     void sync();
   };
 
@@ -57,59 +61,107 @@ export default function KitchenBoardScreen() {
     }
   };
 
-  const tokens = board.data ?? [];
-  const makeQty = tokens.reduce((sum, token) => sum + token.makeQty, 0);
+  const all = board.data ?? [];
+  const tokens = all.filter((token) =>
+    filter === 'all' ? true : filter === 'new' ? token.doneQty === 0 : token.doneQty > 0,
+  );
+  const makeQty = all.reduce((sum, token) => sum + token.makeQty, 0);
   const total = (demand.data ?? []).reduce((sum, row) => sum + row.qty, 0);
 
   return (
     <Screen padded scroll>
-      <Header title="Kitchen" subtitle={tokens.length ? `${tokens.length} orders · ${makeQty} portions to make` : 'Nothing to make'} />
+      <Header
+        title="Kitchen"
+        subtitle={all.length ? `${all.length} orders · ${makeQty} to make` : 'Nothing to make'}
+        right={
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={{ fontFamily: font.bold, fontSize: 20, color: colors.text }}>{makeQty}</Text>
+            <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary }}>PORTIONS</Text>
+          </View>
+        }
+      />
 
       {error ? <Txt variant="small" tone="error" style={{ marginBottom: spacing.sm }}>{error}</Txt> : null}
 
-      <SectionTitle title="To make" action={<Txt variant="smallStrong" tone="brand">{total}</Txt>} />
-      <Card style={{ gap: spacing.xs }}>
-        {(demand.data ?? []).length === 0 ? (
-          <Txt variant="small" tone="muted">All orders are made.</Txt>
-        ) : null}
-        {(demand.data ?? []).map((row) => (
-          <View key={row.name} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 5 }}>
-            <Text style={{ fontFamily: font.semibold, fontSize: 15, color: colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>
-              {row.name}
-            </Text>
-            <View style={{ minWidth: 42, height: 28, borderRadius: 8, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 }}>
-              <Text style={{ fontFamily: font.bold, fontSize: 15, color: '#202321' }}>{row.qty}</Text>
+      {(demand.data ?? []).length ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0, flexShrink: 0, marginBottom: spacing.sm }}
+          contentContainerStyle={{ gap: 6, paddingRight: spacing.sm }}
+        >
+          {(demand.data ?? []).map((row) => (
+            <View
+              key={row.name}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 9,
+                height: 30,
+                borderRadius: radius.pill,
+                backgroundColor: colors.brand,
+              }}
+            >
+              <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#202321' }} numberOfLines={1}>
+                {row.name}
+              </Text>
+              <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#202321', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
+                <Text style={{ fontFamily: font.bold, fontSize: 10, color: colors.brand }}>{row.qty}</Text>
+              </View>
             </View>
+          ))}
+          <View
+            style={{
+              paddingHorizontal: 9,
+              height: 30,
+              borderRadius: radius.pill,
+              backgroundColor: colors.bgSecondary,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontFamily: font.bold, fontSize: 12, color: colors.text }}>{total} total</Text>
           </View>
-        ))}
-      </Card>
+        </ScrollView>
+      ) : null}
 
-      <SectionTitle title="Orders" action={<Txt variant="small" tone="muted">{tokens.length} open</Txt>} />
-      {!board.isLoading && tokens.length === 0 ? (
+      <View style={{ flexDirection: 'row', gap: 6, marginBottom: spacing.sm, alignItems: 'center' }}>
+        <Chip label="All" active={filter === 'all'} onPress={() => setFilter('all')} />
+        <Chip label="New" active={filter === 'new'} onPress={() => setFilter('new')} />
+        <Chip label="Making" active={filter === 'making'} onPress={() => setFilter('making')} />
+        <Text style={{ marginLeft: 'auto', fontFamily: font.semibold, fontSize: 11, color: colors.textSecondary }}>
+          {tokens.length}
+        </Text>
+      </View>
+
+      {!board.isLoading && all.length === 0 ? (
         <EmptyState icon="checkmark-circle-outline" title="All clear" message="New orders appear here by themselves." />
       ) : null}
 
-      <View style={{ gap: spacing.md }}>
+      {!board.isLoading && all.length > 0 && tokens.length === 0 ? (
+        <Txt variant="small" tone="muted">No token in this filter.</Txt>
+      ) : null}
+
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: spacing.sm }}>
         {tokens.map((token) => (
-          <TokenCard
-            key={token.id}
-            token={token}
-            busy={busy}
-            onAdd={(itemId) => void run(itemId, () => addMade(itemId, user!))}
-            onFinishItem={(itemId) => void run(itemId, () => finishItem(itemId, user!))}
-            onFinishToken={() => void run(token.id, () => finishToken(token.id, user!))}
-          />
+          <View key={token.id} style={{ width: '48.6%' }}>
+            <TokenCard
+              token={token}
+              busy={busy}
+              onAdd={(itemId) => void run(itemId, () => addMade(itemId, user!))}
+              onFinishItem={(itemId) => void run(itemId, () => finishItem(itemId, user!))}
+              onFinishToken={() => void run(token.id, () => finishToken(token.id, user!))}
+            />
+          </View>
         ))}
       </View>
 
-      {tokens.length ? (
-        <>
-          <SectionTitle title="How it works" />
-          <Txt variant="small" tone="muted">
-            Tap +1 for each portion you make, or All for the rest of that item. A token leaves this list when every item is
-            made, and the waiter serves it. If the waiter adds items, the token comes back with the new quantity.
-          </Txt>
-        </>
+      {all.length ? (
+        <Txt variant="small" tone="muted" style={{ marginTop: spacing.lg }}>
+          Tap +1 for each portion, or All for the rest of that item. A token leaves this list when every item is made.
+          When the waiter adds food, the token comes back with the new quantity.
+        </Txt>
       ) : null}
     </Screen>
   );
@@ -129,93 +181,105 @@ function TokenCard({
   onFinishToken: () => void;
 }) {
   const { colors } = useTheme();
+  const started = token.doneQty > 0;
   return (
-    <Card style={{ gap: spacing.sm }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-        <View style={{ width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-          <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
+    <View
+      style={{
+        backgroundColor: colors.card,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        borderColor: started ? colors.brand : colors.border,
+        padding: spacing.sm,
+        gap: 6,
+      }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
+        <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary, flex: 1 }} numberOfLines={1}>
+          {clock(token.createdAt)}
+        </Text>
+        <View
+          style={{
+            paddingHorizontal: 6,
+            paddingVertical: 2,
+            borderRadius: radius.pill,
+            backgroundColor: started ? '#F7E7CE' : colors.bgSecondary,
+          }}
+        >
+          <Text style={{ fontFamily: font.bold, fontSize: 9, color: started ? colors.warning : colors.textSecondary }}>
+            {token.makeQty} {started ? 'LEFT' : 'NEW'}
+          </Text>
         </View>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Txt variant="bodyStrong" numberOfLines={1}>Token {formatToken(token.tokenNo)}</Txt>
-          <Txt variant="small" tone="muted" numberOfLines={1}>
-            {clock(token.createdAt)} · {token.makeQty} to make
-          </Txt>
-        </View>
-        <Badge label={token.doneQty > 0 ? 'Started' : 'New'} tone={token.doneQty > 0 ? 'warning' : 'neutral'} size="sm" />
       </View>
 
-      <View style={{ gap: spacing.xs }}>
-        {token.items.map((item) => {
-          const left = item.qty - item.doneQty;
-          const done = left <= 0;
-          return (
-            <View
-              key={item.id}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: spacing.sm,
-                paddingVertical: 6,
-                borderBottomWidth: 1,
-                borderBottomColor: colors.border,
-              }}
-            >
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={{ fontFamily: font.semibold, fontSize: 14, color: done ? colors.textSecondary : colors.text }} numberOfLines={1}>
-                  {item.name} × {item.qty}
+      {token.items.map((item) => {
+        const left = item.qty - item.doneQty;
+        const done = left <= 0;
+        return (
+          <View
+            key={item.id}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 1 }}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text
+                style={{ fontFamily: font.bold, fontSize: 13, color: done ? colors.textSecondary : colors.text }}
+                numberOfLines={2}
+              >
+                {item.qty} × {item.name}
+              </Text>
+              {item.variant || item.notes ? (
+                <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary }} numberOfLines={1}>
+                  {[item.variant, item.notes].filter(Boolean).join(' · ')}
                 </Text>
-                <Text style={{ fontFamily: font.medium, fontSize: 11, color: done ? colors.success : colors.textSecondary }} numberOfLines={1}>
-                  {done ? 'All made' : `Made ${item.doneQty} of ${item.qty}${item.variant ? ` · ${item.variant}` : ''}${item.notes ? ` · ${item.notes}` : ''}`}
-                </Text>
-              </View>
-              {done ? (
-                <Ionicons name="checkmark-circle" size={20} color={colors.success} />
-              ) : (
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  <Pressable
-                    onPress={() => onAdd(item.id)}
-                    disabled={busy === item.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`One more ${item.name} for token ${token.tokenNo}`}
-                    style={({ pressed }) => ({
-                      minWidth: 44,
-                      height: 34,
-                      borderRadius: radius.sm,
-                      backgroundColor: colors.bgSecondary,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: busy === item.id ? 0.5 : pressed ? 0.75 : 1,
-                    })}
-                  >
-                    <Text style={{ fontFamily: font.semibold, fontSize: 12, color: colors.text }}>+1</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => onFinishItem(item.id)}
-                    disabled={busy === item.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`All ${item.name} done for token ${token.tokenNo}`}
-                    style={({ pressed }) => ({
-                      minWidth: 44,
-                      height: 34,
-                      paddingHorizontal: 10,
-                      borderRadius: radius.sm,
-                      backgroundColor: colors.brand,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: busy === item.id ? 0.5 : pressed ? 0.8 : 1,
-                    })}
-                  >
-                    <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#202321' }}>All</Text>
-                  </Pressable>
-                </View>
-              )}
+              ) : null}
             </View>
-          );
-        })}
-      </View>
+            {done ? (
+              <Ionicons name="checkmark-circle" size={16} color={colors.success} />
+            ) : (
+              <View style={{ flexDirection: 'row', gap: 4 }}>
+                <Pressable
+                  onPress={() => onAdd(item.id)}
+                  disabled={busy === item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`One more ${item.name} for token ${token.tokenNo}`}
+                  style={({ pressed }) => ({
+                    width: 30,
+                    height: 28,
+                    borderRadius: 7,
+                    backgroundColor: colors.bgSecondary,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: busy === item.id ? 0.5 : pressed ? 0.75 : 1,
+                  })}
+                >
+                  <Text style={{ fontFamily: font.bold, fontSize: 12, color: colors.text }}>+1</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => onFinishItem(item.id)}
+                  disabled={busy === item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`All ${item.name} done for token ${token.tokenNo}`}
+                  style={({ pressed }) => ({
+                    minWidth: 32,
+                    height: 28,
+                    paddingHorizontal: 5,
+                    borderRadius: 7,
+                    backgroundColor: colors.brand,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: busy === item.id ? 0.5 : pressed ? 0.8 : 1,
+                  })}
+                >
+                  <Text style={{ fontFamily: font.bold, fontSize: 11, color: '#202321' }}>All</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        );
+      })}
 
       <Button
-        title="All items done"
+        title="All done"
         icon="checkmark-done-outline"
         size="sm"
         variant="outline"
@@ -223,6 +287,6 @@ function TokenCard({
         disabled={!!busy}
         onPress={onFinishToken}
       />
-    </Card>
+    </View>
   );
 }

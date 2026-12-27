@@ -13,13 +13,14 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName }[] = [
   { name: 'board', title: 'Orders', icon: 'flame-outline', activeIcon: 'flame' },
-  { name: 'account', title: 'More', icon: 'person-outline', activeIcon: 'person' },
+  { name: 'history', title: 'History', icon: 'time-outline', activeIcon: 'time' },
+  { name: 'account', title: 'Me', icon: 'person-outline', activeIcon: 'person' },
 ];
 
 export default function KitchenLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
-  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 4000 });
+  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 1500 });
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'kitchen') return <Redirect href={homeForRole(user.role) as never} />;
@@ -34,31 +35,18 @@ export default function KitchenLayout() {
           headerShown: false,
           tabBarActiveTintColor: colors.text,
           tabBarInactiveTintColor: colors.textSecondary,
+          // A low bar keeps the order list on screen.
           tabBarStyle: {
-            backgroundColor: colors.bg,
-            borderTopWidth: 0,
-            height: 74,
-            paddingTop: 8,
-            paddingBottom: 10,
-            paddingHorizontal: 8,
+            backgroundColor: colors.card,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            height: 58,
+            paddingTop: 5,
+            paddingBottom: 6,
             elevation: 0,
           },
-          tabBarBackground: () => (
-            <View
-              style={{
-                position: 'absolute',
-                left: 12,
-                right: 12,
-                top: 6,
-                bottom: 8,
-                backgroundColor: colors.card,
-                borderRadius: 22,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            />
-          ),
           tabBarLabelStyle: { fontFamily: font.medium, fontSize: 10 },
+          tabBarIconStyle: { marginTop: 0 },
           sceneStyle: { backgroundColor: colors.bg },
           tabBarButton: (props) => (
             <Pressable
@@ -86,7 +74,7 @@ export default function KitchenLayout() {
               tabBarBadge: tab.name === 'board' && open > 0 ? open : undefined,
               tabBarBadgeStyle: { backgroundColor: colors.brand, color: '#202321', fontFamily: font.bold, fontSize: 10 },
               tabBarIcon: ({ color, focused }) => (
-                <Ionicons name={focused ? tab.activeIcon : tab.icon} size={22} color={String(color)} />
+                <Ionicons name={focused ? tab.activeIcon : tab.icon} size={20} color={String(color)} />
               ),
             }}
           />

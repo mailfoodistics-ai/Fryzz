@@ -68,7 +68,7 @@ export function LiveSync() {
             timer = setTimeout(() => {
               const state = useSync.getState();
               if (state.online && !state.syncing) void state.sync();
-            }, 900);
+            }, 120);
           },
         )
         .subscribe();

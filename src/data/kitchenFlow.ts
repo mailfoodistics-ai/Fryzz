@@ -74,6 +74,16 @@ type Row = {
 };
 
 async function tokensWhere(statuses: string[]): Promise<FlowToken[]> {
+  return loadTokens(`o.status IN (${statuses.map(() => '?').join(',')})`, statuses);
+}
+
+/** One token with its item counts, for the waiter token page. */
+export async function tokenById(orderId: string): Promise<FlowToken | null> {
+  const tokens = await loadTokens('o.id = ?', [orderId]);
+  return tokens[0] ?? null;
+}
+
+async function loadTokens(where: string, params: (string | number)[]): Promise<FlowToken[]> {
   const rows = await all<Row>(
     `SELECT o.id AS order_id, o.token_no, o.status, o.payment_status, o.total_paise, o.paid_paise,
             o.notes, o.created_at,
@@ -82,10 +92,10 @@ async function tokensWhere(statuses: string[]): Promise<FlowToken[]> {
      FROM orders o
      JOIN order_items oi ON oi.order_id = o.id AND oi.removed_at IS NULL
      LEFT JOIN kitchen_item_status s ON s.order_item_id = oi.id
-     WHERE o.status IN (${statuses.map(() => '?').join(',')})
+     WHERE ${where}
      ORDER BY o.token_no ASC, oi.created_at ASC
      LIMIT 600`,
-    statuses,
+    params,
   );
 
   const map = new Map<string, FlowToken>();
@@ -308,9 +318,9 @@ export async function finishServed(itemId: string, actor: AuthUser): Promise<Flo
   return writeCounts(itemId, now.done, now.done, actor, 'waiter:item_served');
 }
 
-/** The waiter hands over everything on the token. */
+/** The waiter hands over everything the kitchen made. Partial food is fine. */
 export async function serveTokenItems(orderId: string, actor: AuthUser): Promise<FlowToken | null> {
-  const tokens = await serveTokens();
+  const tokens = await liveTokens();
   const token = tokens.find((row) => row.id === orderId);
   if (!token) return null;
   for (const item of token.items) {

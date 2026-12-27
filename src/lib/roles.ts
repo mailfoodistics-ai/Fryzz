@@ -33,7 +33,7 @@ export function isStaffOnly(role: StaffRole): boolean {
 
 /** The kitchen phone needs the live sync the most. */
 export function liveSyncMs(role: StaffRole | null | undefined): number {
-  if (role === 'waiter' || role === 'kitchen') return 6000;
+  if (role === 'waiter' || role === 'kitchen') return 3000;
   // The owner reads finished data only, so a slower round keeps the cloud light.
   if (role === 'admin') return 20000;
   return 12000;

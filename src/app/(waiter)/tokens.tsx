@@ -4,9 +4,8 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { ProductBrowser, type AddPayload } from '@/components/ProductBrowser';
-import { ReceiptSheet } from '@/components/ReceiptSheet';
-import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Sheet, Txt } from '@/components/ui';
-import { liveTokens, type FlowToken } from '@/data/kitchenFlow';
+import { Badge, Button, Card, EmptyState, Header, Screen, Sheet, Txt } from '@/components/ui';
+import { billTokens, liveTokens, serveTokenItems, type FlowToken } from '@/data/kitchenFlow';
 import { appendItems } from '@/data/orders';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
@@ -28,6 +27,11 @@ function stageOf(token: FlowToken): { label: string; tone: 'neutral' | 'warning'
   return { label: 'New', tone: 'neutral' };
 }
 
+/**
+ * The waiter live list. It shows the tokens that still need something: food from
+ * the kitchen, or the guest still eats. A fully served token leaves this list
+ * and waits in Add items and Bill.
+ */
 export default function WaiterLiveScreen() {
   const { colors } = useTheme();
   const router = useRouter();
@@ -35,13 +39,25 @@ export default function WaiterLiveScreen() {
   const sync = useSync((state) => state.sync);
   const queryClient = useQueryClient();
 
-  const tokens = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 4000 });
+  const tokens = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 1500 });
+  const served = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 1500 });
 
   const [addFor, setAddFor] = useState<FlowToken | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState(0);
-  const [receiptFor, setReceiptFor] = useState<string | null>(null);
+
+  const live = (tokens.data ?? []).filter((token) => !token.allServed);
+  const waiting = served.data ?? [];
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['liveTokens'] });
+    await queryClient.invalidateQueries({ queryKey: ['billTokens'] });
+    await queryClient.invalidateQueries({ queryKey: ['serveTokens'] });
+    await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });
+    await queryClient.invalidateQueries({ queryKey: ['kitchenDemand'] });
+    void sync();
+  };
 
   const openAdd = (token: FlowToken) => {
     setAddFor(token);
@@ -51,7 +67,7 @@ export default function WaiterLiveScreen() {
 
   const addItem = async (payload: AddPayload) => {
     if (!addFor || !user || busy) return;
-    setBusy(true);
+    setBusy(addFor.id);
     setError(null);
     try {
       await appendItems(
@@ -71,80 +87,134 @@ export default function WaiterLiveScreen() {
         user,
       );
       setAdded((count) => count + 1);
-      await queryClient.invalidateQueries({ queryKey: ['liveTokens'] });
-      await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });
-      void sync();
+      await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not add the item.');
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  };
+
+  const serveAll = async (token: FlowToken) => {
+    if (!user || busy) return;
+    setBusy(token.id);
+    setError(null);
+    try {
+      await serveTokenItems(token.id, user);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not serve the token.');
+    } finally {
+      setBusy(null);
     }
   };
 
   return (
     <Screen padded scroll>
-      <Header title="Live orders" subtitle={tokens.data?.length ? `${tokens.data.length} open` : 'No open tokens'} />
+      <Header title="Live orders" subtitle={live.length ? `${live.length} open` : 'All served'} />
 
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.md }}>
+      <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
         <QuickTile icon="add-circle" label="Billing" accent onPress={() => router.push('/new' as never)} />
-        <QuickTile icon="receipt-outline" label="Live orders" onPress={() => router.push('/tokens' as never)} />
-        <QuickTile icon="checkmark-done" label="Serve" onPress={() => router.push('/serve' as never)} />
-        <QuickTile icon="cash-outline" label="Bill" onPress={() => router.push('/bill' as never)} />
+        <QuickTile
+          icon="add"
+          label="Add items"
+          count={waiting.length}
+          onPress={() => router.push('/serve' as never)}
+        />
+        <QuickTile icon="cash-outline" label="Bill" count={waiting.length} onPress={() => router.push('/bill' as never)} />
       </View>
 
-      {!tokens.isLoading && !(tokens.data ?? []).length ? (
-        <EmptyState icon="receipt-outline" title="No open tokens" message="Tap Billing to start an order." />
+      {error ? (
+        <Txt variant="small" tone="error" style={{ marginBottom: spacing.sm }}>{error}</Txt>
+      ) : null}
+
+      {!tokens.isLoading && live.length === 0 ? (
+        <EmptyState
+          icon="checkmark-done-outline"
+          title="No live orders"
+          message="Tap Billing to start an order. A served token waits in Add items and Bill."
+        />
       ) : null}
 
       <View style={{ gap: spacing.sm }}>
-        {(tokens.data ?? []).map((token) => {
+        {live.map((token) => {
           const stage = stageOf(token);
           return (
-            <Card key={token.id} style={{ gap: spacing.sm }}>
+            <Card key={token.id} style={{ gap: spacing.sm }} onPress={() => router.push(`/(waiter)/token?id=${token.id}` as never)}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                <View style={{ width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-                  <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
+                <View style={{ width: 46, height: 46, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ fontFamily: font.bold, fontSize: 17, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
-                  <Txt variant="bodyStrong" numberOfLines={1}>Token {formatToken(token.tokenNo)}</Txt>
-                  <Txt variant="small" tone="muted" numberOfLines={1}>
-                    {clock(token.createdAt)} · {token.itemCount} {token.itemCount === 1 ? 'item' : 'items'} · {formatPaise(token.totalPaise)}
-                  </Txt>
+                  <Text style={{ fontFamily: font.semibold, fontSize: 15, color: colors.text }} numberOfLines={1}>
+                    Token {formatToken(token.tokenNo)}
+                  </Text>
+                  <Text style={{ fontFamily: font.medium, fontSize: 11, color: colors.textSecondary }} numberOfLines={1}>
+                    {clock(token.createdAt)} · {token.totalQty} items · {formatPaise(token.totalPaise)}
+                  </Text>
                 </View>
                 <Badge label={stage.label} tone={stage.tone} size="sm" />
               </View>
 
-              <View style={{ gap: 4 }}>
-                {token.items.map((item) => (
-                  <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                    <Text style={{ fontFamily: font.semibold, fontSize: 13, color: colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>
-                      {item.name} × {item.qty}
-                    </Text>
-                    <Text style={{ fontFamily: font.medium, fontSize: 11, color: colors.textSecondary }}>
-                      made {item.doneQty}/{item.qty} · served {item.servedQty}/{item.qty}
-                    </Text>
-                  </View>
-                ))}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {token.items.map((item) => {
+                  const made = item.doneQty >= item.qty;
+                  const servedItem = item.servedQty >= item.qty;
+                  return (
+                    <View
+                      key={item.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: radius.sm,
+                        backgroundColor: servedItem ? '#DDEBE3' : made ? '#F6E7CB' : colors.bgSecondary,
+                      }}
+                    >
+                      <Text style={{ fontFamily: font.semibold, fontSize: 12, color: servedItem ? colors.success : colors.text }} numberOfLines={1}>
+                        {item.qty}× {item.name}
+                      </Text>
+                      {servedItem ? (
+                        <Ionicons name="checkmark" size={12} color={colors.success} />
+                      ) : made ? (
+                        <Text style={{ fontFamily: font.bold, fontSize: 10, color: colors.brandDark }}>READY</Text>
+                      ) : (
+                        <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary }}>
+                          {item.doneQty}/{item.qty}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
               </View>
 
               <View style={{ flexDirection: 'row', gap: spacing.sm }}>
-                <Button title="Add items" icon="add" size="sm" variant="outline" style={{ flex: 1 }} onPress={() => openAdd(token)} />
-                <Button title="Token" icon="print-outline" size="sm" variant="outline" style={{ flex: 1 }} onPress={() => setReceiptFor(token.id)} />
+                {token.serveQty > 0 ? (
+                  <Button
+                    title={`Serve ${token.serveQty}`}
+                    icon="checkmark-done"
+                    size="sm"
+                    style={{ flex: 1 }}
+                    loading={busy === token.id}
+                    disabled={!!busy}
+                    onPress={() => void serveAll(token)}
+                  />
+                ) : null}
+                <Button
+                  title="Add items"
+                  icon="add"
+                  size="sm"
+                  variant="outline"
+                  style={{ flex: 1 }}
+                  onPress={() => openAdd(token)}
+                />
               </View>
             </Card>
           );
         })}
       </View>
-
-      {tokens.data?.length ? (
-        <>
-          <SectionTitle title="How it works" />
-          <Txt variant="small" tone="muted">
-            The kitchen marks what it made. Serve gives the food. Bill takes the money. A token can take more items until
-            the bill is closed, and the kitchen sees the new quantity at once.
-          </Txt>
-        </>
-      ) : null}
 
       <Sheet
         visible={!!addFor}
@@ -164,10 +234,6 @@ export default function WaiterLiveScreen() {
         )}
         {addFor ? <ProductBrowser columns={2} onAdd={(payload) => void addItem(payload)} /> : null}
       </Sheet>
-
-      {receiptFor ? (
-        <ReceiptSheet orderId={receiptFor} template="token" visible={!!receiptFor} autoPrint={false} onClose={() => setReceiptFor(null)} />
-      ) : null}
     </Screen>
   );
 }
@@ -177,22 +243,23 @@ function QuickTile({
   label,
   onPress,
   accent,
+  count,
 }: {
   icon: React.ComponentProps<typeof Ionicons>['name'];
   label: string;
   onPress: () => void;
   accent?: boolean;
+  count?: number;
 }) {
   const { colors } = useTheme();
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={count ? `${label}, ${count}` : label}
       style={({ pressed }) => ({
-        flexBasis: '47%',
-        flexGrow: 1,
-        minHeight: 68,
+        flex: 1,
+        minHeight: 62,
         borderRadius: radius.lg,
         backgroundColor: accent ? colors.brand : colors.card,
         borderWidth: accent ? 0 : 1,
@@ -200,11 +267,31 @@ function QuickTile({
         padding: spacing.sm,
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 5,
+        gap: 4,
         opacity: pressed ? 0.85 : 1,
       })}
     >
-      <Ionicons name={icon} size={21} color={accent ? '#202321' : colors.brandDark} />
+      <View>
+        <Ionicons name={icon} size={20} color={accent ? '#202321' : colors.brandDark} />
+        {count ? (
+          <View
+            style={{
+              position: 'absolute',
+              top: -6,
+              right: -10,
+              minWidth: 18,
+              height: 18,
+              borderRadius: 9,
+              paddingHorizontal: 4,
+              backgroundColor: accent ? colors.text : colors.brand,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontFamily: font.bold, fontSize: 10, color: accent ? colors.brand : '#202321' }}>{count}</Text>
+          </View>
+        ) : null}
+      </View>
       <Text style={{ fontFamily: font.semibold, fontSize: 11, color: accent ? '#202321' : colors.text }} numberOfLines={1}>
         {label}
       </Text>

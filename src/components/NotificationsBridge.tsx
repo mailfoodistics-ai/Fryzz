@@ -131,7 +131,7 @@ export function NotificationsBridge() {
     <Pressable
       onPress={() => {
         setBanner(null);
-        router.push((role === 'kitchen' ? '/board' : role === 'waiter' ? '/serve' : '/orders') as never);
+        router.push((role === 'kitchen' ? '/board' : role === 'waiter' ? '/tokens' : '/orders') as never);
       }}
       accessibilityRole="button"
       style={{

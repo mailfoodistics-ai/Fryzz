@@ -1,130 +1,77 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { ReceiptSheet } from '@/components/ReceiptSheet';
-import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Sheet, Txt } from '@/components/ui';
-import { billToken, billTokens, type FlowToken } from '@/data/kitchenFlow';
+import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Txt } from '@/components/ui';
+import { billTokens } from '@/data/kitchenFlow';
 import { historyOrders } from '@/data/orders';
 import { prettyTime } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
-import { useAuth } from '@/state/auth';
-import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
 
 /**
- * The waiter bill page. It shows the same token cards that the manager token
- * page had: token, items, total, paid and due. The waiter takes the money,
- * closes the bill and prints it.
+ * The bill list: served tokens that still need the money. The bill page shows
+ * the full bill, takes cash or UPI, prints it and moves the token to History.
  */
 export default function WaiterBillScreen() {
   const { colors } = useTheme();
-  const user = useAuth((state) => state.user);
-  const sync = useSync((state) => state.sync);
-  const queryClient = useQueryClient();
+  const router = useRouter();
 
-  const toBill = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 4000 });
+  const toBill = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 1500 });
   const recent = useQuery({ queryKey: ['waiterRecentBills'], queryFn: () => historyOrders({ limit: 15 }), refetchInterval: 15000 });
-
-  const [selected, setSelected] = useState<FlowToken | null>(null);
-  const [method, setMethod] = useState<'cash' | 'upi'>('cash');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [billFor, setBillFor] = useState<string | null>(null);
 
-  const due = selected ? Math.max(0, selected.totalPaise - selected.paidPaise) : 0;
-
-  const open = (token: FlowToken) => {
-    setSelected(token);
-    setMethod('cash');
-    setError(null);
-  };
-
-  const settle = async () => {
-    if (!user || !selected || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const orderId = selected.id;
-      await billToken(orderId, due > 0 ? { method, amountPaise: due } : null, user);
-      setSelected(null);
-      setBillFor(orderId);
-      await queryClient.invalidateQueries({ queryKey: ['billTokens'] });
-      await queryClient.invalidateQueries({ queryKey: ['serveTokens'] });
-      await queryClient.invalidateQueries({ queryKey: ['liveTokens'] });
-      await queryClient.invalidateQueries({ queryKey: ['waiterRecentBills'] });
-      await queryClient.invalidateQueries({ queryKey: ['endedOrders'] });
-      await queryClient.invalidateQueries({ queryKey: ['summary'] });
-      void sync();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not close the bill.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const tokens = toBill.data ?? [];
 
   return (
     <Screen padded scroll>
-      <Header title="Bill" subtitle={toBill.data?.length ? `${toBill.data.length} to bill` : 'Nothing to bill'} />
+      <Header
+        title="Bill"
+        subtitle={tokens.length ? `${tokens.length} to bill` : 'Nothing to bill'}
+        onBack={() => router.back()}
+      />
 
-      {!toBill.isLoading && !(toBill.data ?? []).length ? (
+      {!toBill.isLoading && tokens.length === 0 ? (
         <EmptyState icon="cash-outline" title="No bill waiting" message="A served token comes here for the money." />
       ) : null}
 
-      <View style={{ gap: spacing.md }}>
-        {(toBill.data ?? []).map((token) => {
+      <View style={{ gap: spacing.sm }}>
+        {tokens.map((token) => {
           const left = Math.max(0, token.totalPaise - token.paidPaise);
           return (
-            <Card key={token.id} style={{ gap: spacing.sm }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                <View style={{ width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-                  <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Txt variant="bodyStrong" numberOfLines={1}>Token {formatToken(token.tokenNo)}</Txt>
-                  <Txt variant="small" tone="muted" numberOfLines={1}>
-                    {token.itemCount} {token.itemCount === 1 ? 'item' : 'items'} · {prettyTime(token.createdAt)}
-                  </Txt>
-                </View>
-                <Badge label={left > 0 ? 'Due' : 'Paid'} tone={left > 0 ? 'warning' : 'success'} size="sm" />
-              </View>
-
-              <View style={{ gap: 3 }}>
-                {token.items.map((item) => (
-                  <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                    <Text style={{ fontFamily: font.medium, fontSize: 12, color: colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>
-                      {item.qty} × {item.name}
+            <Pressable
+              key={token.id}
+              onPress={() => router.push(`/(waiter)/token?id=${token.id}&bill=1` as never)}
+              accessibilityRole="button"
+              accessibilityLabel={`Bill token ${token.tokenNo}`}
+            >
+              <Card style={{ gap: spacing.sm }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                  <View style={{ width: 46, height: 46, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ fontFamily: font.bold, fontSize: 17, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ fontFamily: font.semibold, fontSize: 15, color: colors.text }} numberOfLines={1}>
+                      Token {formatToken(token.tokenNo)}
                     </Text>
-                    <Text style={{ fontFamily: font.medium, fontSize: 11, color: colors.textSecondary }}>
-                      served {item.servedQty}/{item.qty}
+                    <Text style={{ fontFamily: font.medium, fontSize: 11, color: colors.textSecondary }} numberOfLines={1}>
+                      {token.totalQty} items · {prettyTime(token.createdAt)}
                     </Text>
                   </View>
-                ))}
-              </View>
-
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
-                <View>
-                  <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary }}>TOTAL</Text>
-                  <Text style={{ fontFamily: font.semibold, fontSize: 14, color: colors.text }}>{formatPaise(token.totalPaise)}</Text>
+                  <Badge label={left > 0 ? formatPaise(left) : 'Paid'} tone={left > 0 ? 'warning' : 'success'} size="sm" />
                 </View>
-                <View style={{ alignItems: 'center' }}>
-                  <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary }}>PAID</Text>
-                  <Text style={{ fontFamily: font.semibold, fontSize: 14, color: colors.success }}>{formatPaise(token.paidPaise)}</Text>
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary }}>DUE</Text>
-                  <Text style={{ fontFamily: font.bold, fontSize: 15, color: left > 0 ? colors.warning : colors.success }}>{formatPaise(left)}</Text>
-                </View>
-              </View>
-
-              <Button
-                title={left > 0 ? `Take ${formatPaise(left)} and bill` : 'Close and print bill'}
-                icon="cash-outline"
-                onPress={() => open(token)}
-              />
-            </Card>
+                <Button
+                  title={left > 0 ? `Take ${formatPaise(left)} and bill` : 'Close and print bill'}
+                  icon="cash-outline"
+                  size="sm"
+                  onPress={() => router.push(`/(waiter)/token?id=${token.id}&bill=1` as never)}
+                />
+              </Card>
+            </Pressable>
           );
         })}
       </View>
@@ -160,64 +107,6 @@ export default function WaiterBillScreen() {
           </Pressable>
         ))}
       </Card>
-
-      <Sheet
-        visible={!!selected}
-        onClose={() => setSelected(null)}
-        title={selected ? `Bill token ${formatToken(selected.tokenNo)}` : ''}
-        footer={
-          <Button
-            title={busy ? 'Closing…' : due > 0 ? `Take ${formatPaise(due)} and close` : 'Close the bill'}
-            icon="checkmark-done"
-            size="lg"
-            loading={busy}
-            disabled={busy}
-            onPress={() => void settle()}
-          />
-        }
-      >
-        {selected ? (
-          <View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              <Txt variant="small" tone="muted">Total</Txt>
-              <Txt variant="smallStrong">{formatPaise(selected.totalPaise)}</Txt>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-              <Txt variant="small" tone="muted">Paid already</Txt>
-              <Txt variant="smallStrong">{formatPaise(selected.paidPaise)}</Txt>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-              <Txt variant="bodyStrong">To collect</Txt>
-              <Txt variant="bodyStrong">{formatPaise(due)}</Txt>
-            </View>
-
-            {due > 0 ? (
-              <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg }}>
-                <Pressable
-                  onPress={() => setMethod('cash')}
-                  accessibilityRole="button"
-                  style={{ flex: 1, borderRadius: radius.md, borderWidth: 1, borderColor: method === 'cash' ? colors.text : colors.border, backgroundColor: method === 'cash' ? colors.bgSecondary : colors.card, padding: spacing.md, alignItems: 'center', gap: 4 }}
-                >
-                  <Ionicons name="cash-outline" size={20} color={colors.text} />
-                  <Txt variant="smallStrong">Cash</Txt>
-                </Pressable>
-                <Pressable
-                  onPress={() => setMethod('upi')}
-                  accessibilityRole="button"
-                  style={{ flex: 1, borderRadius: radius.md, borderWidth: 1, borderColor: method === 'upi' ? colors.text : colors.border, backgroundColor: method === 'upi' ? colors.bgSecondary : colors.card, padding: spacing.md, alignItems: 'center', gap: 4 }}
-                >
-                  <Ionicons name="phone-portrait-outline" size={20} color={colors.text} />
-                  <Txt variant="smallStrong">UPI</Txt>
-                </Pressable>
-              </View>
-            ) : (
-              <Txt variant="small" tone="success" style={{ marginTop: spacing.md }}>Payment is complete. Close and print.</Txt>
-            )}
-
-            {error ? <Txt variant="small" tone="error" style={{ marginTop: spacing.sm }}>{error}</Txt> : null}
-          </View>
-        ) : null}
-      </Sheet>
 
       {billFor ? (
         <ReceiptSheet orderId={billFor} template="bill" visible={!!billFor} autoPrint={false} onClose={() => setBillFor(null)} />

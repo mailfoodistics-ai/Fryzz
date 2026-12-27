@@ -29,7 +29,7 @@ function ProductSkeleton({ columns }: { columns: number }) {
     <Animated.View
       style={{
         width: `${100 / columns - 2.5}%` as never,
-        height: 146,
+        height: 156,
         padding: spacing.sm,
         borderRadius: radius.lg,
         borderWidth: 1,
@@ -249,9 +249,10 @@ export function ProductBrowser({
                     borderRadius: radius.lg,
                     borderWidth: 1,
                     borderColor: colors.border,
-                    padding: spacing.sm,
+                    padding: 8,
+                    overflow: 'hidden',
                     opacity: outOfStock ? 0.55 : pressed ? 0.8 : 1,
-                    height: 146,
+                    height: 156,
                     justifyContent: 'space-between',
                     elevation: 1,
                     shadowColor: '#1A1C1A',
@@ -261,7 +262,7 @@ export function ProductBrowser({
                   })}
                 >
                   <View>
-                    <View style={{ height: 64, borderRadius: radius.md, backgroundColor: colors.bgSecondary, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                    <View style={{ height: 58, borderRadius: radius.md, backgroundColor: colors.bgSecondary, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
                       {item.image_uri ? (
                         <Image
                           source={{ uri: item.image_uri }}
@@ -279,46 +280,53 @@ export function ProductBrowser({
                         </View>
                       ) : null}
                     </View>
-                    <Text style={{ fontFamily: font.semibold, fontSize: 13, lineHeight: 18, minHeight: 36, color: colors.text, marginTop: spacing.xs }} numberOfLines={2}>
+                    <Text style={{ fontFamily: font.semibold, fontSize: 12.5, lineHeight: 16, minHeight: 32, color: colors.text, marginTop: 4 }} numberOfLines={2}>
                       {item.name}
                     </Text>
                   </View>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.xs, minHeight: 20 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4, minHeight: 24 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 3, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
                       {item.compare_at_price_paise && item.compare_at_price_paise > item.price_paise ? (
-                        <Text style={{ fontFamily: font.regular, fontSize: 11, color: colors.textSecondary, textDecorationLine: 'line-through', fontVariant: ['tabular-nums'] }}>
+                        <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary, textDecorationLine: 'line-through', fontVariant: ['tabular-nums'] }}>
                           {formatPaise(item.compare_at_price_paise)}
                         </Text>
                       ) : null}
-                      <Text style={{ fontFamily: font.bold, fontSize: 14, color: colors.text, fontVariant: ['tabular-nums'] }}>
+                      <Text
+                        style={{ fontFamily: font.bold, fontSize: 13, color: colors.text, fontVariant: ['tabular-nums'] }}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
                         {formatPaise(item.price_paise)}
                       </Text>
                     </View>
                     {outOfStock ? (
                       <Badge label="Out" tone="error" size="sm" />
                     ) : cartQty && cartQty(item.id) > 0 ? (
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                         <Pressable
                           onPress={(e) => { e.stopPropagation(); onDecrementQty?.(item.id); }}
                           accessibilityRole="button"
                           accessibilityLabel={`Remove one ${item.name}`}
+                          hitSlop={4}
                           style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}
                         >
-                          <Ionicons name="remove" size={14} color={colors.text} />
+                          <Ionicons name="remove" size={13} color={colors.text} />
                         </Pressable>
-                        <Text style={{ fontFamily: font.semibold, fontSize: 13, color: colors.text, minWidth: 16, textAlign: 'center' }}>{cartQty(item.id)}</Text>
+                        <Text style={{ fontFamily: font.semibold, fontSize: 12, color: colors.text, minWidth: 14, textAlign: 'center', fontVariant: ['tabular-nums'] }}>{cartQty(item.id)}</Text>
                         <Pressable
                           onPress={(e) => { e.stopPropagation(); onIncrementQty?.(item.id); }}
                           accessibilityRole="button"
                           accessibilityLabel={`Add one ${item.name}`}
+                          hitSlop={4}
                           style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' }}
                         >
-                          <Ionicons name="add" size={14} color="#202321" />
+                          <Ionicons name="add" size={13} color="#202321" />
                         </Pressable>
                       </View>
                     ) : (
-                      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="add" size={14} color={colors.text} />
+                      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                        <Ionicons name="add" size={13} color={colors.text} />
                       </View>
                     )}
                   </View>

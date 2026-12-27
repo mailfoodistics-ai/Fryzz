@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { Text, View } from 'react-native';
-import { Badge, Button, Card, Header, Screen, SectionTitle, Txt } from '@/components/ui';
+import { Badge, Button, Card, Header, ListRow, Screen, SectionTitle, Txt } from '@/components/ui';
 import { clearSession, signOutCloud } from '@/data/auth';
 import { getBusiness } from '@/data/settings';
 import { roleLabel } from '@/lib/roles';
@@ -13,7 +13,7 @@ import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
 
 /** The small More screen for the waiter and kitchen phones. */
-export function StaffMore({ title, hint }: { title: string; hint: string }) {
+export function StaffMore({ title, hint, historyHref }: { title: string; hint: string; historyHref: string }) {
   const { colors } = useTheme();
   const router = useRouter();
   const user = useAuth((state) => state.user);
@@ -43,6 +43,16 @@ export function StaffMore({ title, hint }: { title: string; hint: string }) {
           </Text>
         </View>
         <Badge label={sync.online ? 'Online' : 'Offline'} tone={sync.online ? 'success' : 'warning'} size="sm" />
+      </Card>
+
+      <SectionTitle title="Shop" />
+      <Card padded={false} style={{ paddingHorizontal: spacing.lg }}>
+        <ListRow
+          icon="time-outline"
+          title="History"
+          subtitle="Closed bills and reprint"
+          onPress={() => router.push(historyHref as never)}
+        />
       </Card>
 
       <SectionTitle title="Cloud" />

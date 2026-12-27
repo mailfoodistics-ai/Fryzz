@@ -70,7 +70,7 @@ export default function BillingScreen() {
     if (!lines.length) return;
     setError(null);
     setStep('choose');
-    setMethod(upi.data?.enabled ? 'upi' : 'cash');
+    setMethod(upi.data?.upiId ? 'upi' : 'cash');
     setReceivedText('');
     setCheckoutOpen(true);
     setCartOpen(false);
@@ -391,44 +391,61 @@ export default function BillingScreen() {
                 <Ionicons name="cash-outline" size={20} color={colors.text} />
                 <Txt variant="smallStrong">Cash</Txt>
               </Pressable>
-              {upi.data?.enabled ? (
-                <Pressable
-                  onPress={() => setMethod('upi')}
-                  accessibilityRole="button"
-                  style={{ flex: 1, borderRadius: radius.md, borderWidth: 1, borderColor: method === 'upi' ? colors.text : colors.border, backgroundColor: method === 'upi' ? colors.bgSecondary : colors.card, padding: spacing.md, alignItems: 'center', gap: 4 }}
-                >
-                  <Ionicons name="qr-code-outline" size={20} color={colors.text} />
-                  <Txt variant="smallStrong">UPI</Txt>
-                </Pressable>
-              ) : null}
+              <Pressable
+                onPress={() => setMethod('upi')}
+                accessibilityRole="button"
+                style={{ flex: 1, borderRadius: radius.md, borderWidth: 1, borderColor: method === 'upi' ? colors.text : colors.border, backgroundColor: method === 'upi' ? colors.bgSecondary : colors.card, padding: spacing.md, alignItems: 'center', gap: 4 }}
+              >
+                <Ionicons name="qr-code-outline" size={20} color={colors.text} />
+                <Txt variant="smallStrong">UPI</Txt>
+              </Pressable>
             </View>
 
             {method === 'upi' ? (
-              <Card tone="brand" style={{ alignItems: 'center', marginBottom: spacing.md }}>
-                <Text style={{ fontFamily: font.semibold, fontSize: 11, letterSpacing: 1.2, color: '#5A4215' }}>SCAN TO PAY</Text>
-                {(upi.data?.accounts ?? []).length > 1 ? (
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginVertical: spacing.sm, justifyContent: 'center' }}>
-                    {(upi.data?.accounts ?? []).map((acc: any) => (
-                      <Chip key={acc.id} label={acc.upiId} active={(upiAccountId ?? upi.data?.selectedId) === acc.id} onPress={() => setUpiAccountId(acc.id)} />
-                    ))}
-                  </View>
-                ) : null}
-                <View style={{ backgroundColor: '#FFFFFF', padding: spacing.sm, borderRadius: radius.md, marginVertical: spacing.sm }}>
-                  <QRCode
-                    value={buildUpiUri({
-                      upiId: ((upi.data?.accounts ?? []).find((a: any) => a.id === (upiAccountId ?? upi.data?.selectedId))?.upiId) ?? upi.data?.upiId ?? '',
-                      merchantName: ((upi.data?.accounts ?? []).find((a: any) => a.id === (upiAccountId ?? upi.data?.selectedId))?.merchantName) || business.data?.name || 'FRYZ',
-                      amountPaise: totals.totalPaise,
-                      reference: upiReference,
-                    })}
-                    size={168}
-                    color="#202321"
-                    backgroundColor="#FFFFFF"
-                  />
-                </View>
-                <Text style={{ fontFamily: font.bold, fontSize: 20, color: '#202321' }}>{formatPaise(totals.totalPaise)}</Text>
-                <Text style={{ fontFamily: font.regular, fontSize: 11, color: '#5A4215', marginTop: 2 }}>{upi.data?.upiId} · Ref {upiReference}</Text>
-              </Card>
+              (() => {
+                const accounts = upi.data?.accounts ?? [];
+                const selected = accounts.find((a: any) => a.id === (upiAccountId ?? upi.data?.selectedId));
+                const upiId = selected?.upiId ?? upi.data?.upiId ?? '';
+                if (!upiId) {
+                  return (
+                    <Card tone="brand" style={{ marginBottom: spacing.md }}>
+                      <Text style={{ fontFamily: font.semibold, fontSize: 11, letterSpacing: 1.2, color: '#5A4215' }}>UPI</Text>
+                      <Text style={{ fontFamily: font.regular, fontSize: 12, color: '#5A4215', marginTop: 4 }}>
+                        No UPI ID is saved on this phone yet. Ask the owner to add it in Settings → Payments. You can still
+                        take the money on UPI and mark this bill as paid.
+                      </Text>
+                    </Card>
+                  );
+                }
+                return (
+                  <Card tone="brand" style={{ alignItems: 'center', marginBottom: spacing.md }}>
+                    <Text style={{ fontFamily: font.semibold, fontSize: 11, letterSpacing: 1.2, color: '#5A4215' }}>SCAN TO PAY</Text>
+                    {accounts.length > 1 ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginVertical: spacing.sm, justifyContent: 'center' }}>
+                        {accounts.map((acc: any) => (
+                          <Chip key={acc.id} label={acc.upiId} active={(upiAccountId ?? upi.data?.selectedId) === acc.id} onPress={() => setUpiAccountId(acc.id)} />
+                        ))}
+                      </View>
+                    ) : null}
+                    <View style={{ backgroundColor: '#FFFFFF', padding: spacing.sm, borderRadius: radius.md, marginVertical: spacing.sm }}>
+                      <QRCode
+                        value={buildUpiUri({
+                          upiId,
+                          merchantName: selected?.merchantName || upi.data?.merchantName || business.data?.name || 'FRYZ',
+                          amountPaise: totals.totalPaise,
+                          reference: upiReference,
+                        })}
+                        size={168}
+                        color="#202321"
+                        backgroundColor="#FFFFFF"
+                      />
+                    </View>
+                    <Text style={{ fontFamily: font.bold, fontSize: 20, color: '#202321' }}>{formatPaise(totals.totalPaise)}</Text>
+                    <Text style={{ fontFamily: font.bold, fontSize: 13, color: '#202321', marginTop: 4 }}>{upiId}</Text>
+                    <Text style={{ fontFamily: font.regular, fontSize: 11, color: '#5A4215', marginTop: 2 }}>Ref {upiReference}</Text>
+                  </Card>
+                );
+              })()
             ) : (
               <Field
                 label="Cash received (₹)"

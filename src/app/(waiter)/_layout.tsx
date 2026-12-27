@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Redirect, Tabs } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { LiveSync } from '@/components/LiveSync';
-import { billTokens, serveTokens } from '@/data/kitchenFlow';
+import { billTokens, liveTokens } from '@/data/kitchenFlow';
 import { homeForRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -12,25 +12,23 @@ import { font } from '@/theme/tokens';
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName }[] = [
-  { name: 'new', title: 'Billing', icon: 'add-circle-outline', activeIcon: 'add-circle' },
   { name: 'tokens', title: 'Live', icon: 'receipt-outline', activeIcon: 'receipt' },
-  { name: 'serve', title: 'Serve', icon: 'checkmark-done-outline', activeIcon: 'checkmark-done' },
-  { name: 'bill', title: 'Bill', icon: 'cash-outline', activeIcon: 'cash' },
-  { name: 'account', title: 'More', icon: 'person-outline', activeIcon: 'person' },
+  { name: 'account', title: 'Me', icon: 'person-outline', activeIcon: 'person' },
 ];
+
+/** The other waiter pages sit behind the quick action buttons, not the bar. */
+const HIDDEN = ['new', 'serve', 'bill', 'history', 'token'];
 
 export default function WaiterLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
-  const serve = useQuery({ queryKey: ['serveTokens'], queryFn: serveTokens, refetchInterval: 4000 });
-  const bill = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 4000 });
+  const live = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 1500 });
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'waiter') return <Redirect href={homeForRole(user.role) as never} />;
 
-  const serveCount = serve.data?.length ?? 0;
-  const billCount = bill.data?.length ?? 0;
-  const badges: Record<string, number> = { serve: serveCount, bill: billCount };
+  // The badge counts the tokens still in the live list.
+  const open = (live.data ?? []).filter((token) => !token.allServed).length;
 
   return (
     <View style={{ flex: 1 }}>
@@ -41,30 +39,15 @@ export default function WaiterLayout() {
           tabBarActiveTintColor: colors.text,
           tabBarInactiveTintColor: colors.textSecondary,
           tabBarStyle: {
-            backgroundColor: colors.bg,
-            borderTopWidth: 0,
-            height: 74,
-            paddingTop: 8,
-            paddingBottom: 10,
-            paddingHorizontal: 6,
+            backgroundColor: colors.card,
+            borderTopWidth: 1,
+            borderTopColor: colors.border,
+            height: 62,
+            paddingTop: 6,
+            paddingBottom: 8,
             elevation: 0,
           },
-          tabBarBackground: () => (
-            <View
-              style={{
-                position: 'absolute',
-                left: 12,
-                right: 12,
-                top: 6,
-                bottom: 8,
-                backgroundColor: colors.card,
-                borderRadius: 22,
-                borderWidth: 1,
-                borderColor: colors.border,
-              }}
-            />
-          ),
-          tabBarLabelStyle: { fontFamily: font.medium, fontSize: 10 },
+          tabBarLabelStyle: { fontFamily: font.medium, fontSize: 11 },
           sceneStyle: { backgroundColor: colors.bg },
           tabBarButton: (props) => (
             <Pressable
@@ -89,13 +72,16 @@ export default function WaiterLayout() {
             name={tab.name}
             options={{
               title: tab.title,
-              tabBarBadge: badges[tab.name] ? badges[tab.name] : undefined,
+              tabBarBadge: tab.name === 'tokens' && open > 0 ? open : undefined,
               tabBarBadgeStyle: { backgroundColor: colors.brand, color: '#202321', fontFamily: font.bold, fontSize: 10 },
               tabBarIcon: ({ color, focused }) => (
                 <Ionicons name={focused ? tab.activeIcon : tab.icon} size={22} color={String(color)} />
               ),
             }}
           />
+        ))}
+        {HIDDEN.map((name) => (
+          <Tabs.Screen key={name} name={name} options={{ href: null }} />
         ))}
       </Tabs>
     </View>
