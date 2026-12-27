@@ -54,10 +54,14 @@ export default function UpdatesScreen() {
     setError(null);
     setMessage('Downloading the new version…');
     try {
-      await downloadAndInstallUpdate(result.latest.apkUrl, (next) => {
-        setProgress(next.percent);
-        setReceived({ bytes: next.bytes, total: next.total });
-      });
+      await downloadAndInstallUpdate(
+        result.latest.apkUrl,
+        (next) => {
+          setProgress(next.percent);
+          setReceived({ bytes: next.bytes, total: next.total });
+        },
+        result.latest.version,
+      );
       setMessage('Download done. Android now asks you to install. Tap Install.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not download the update.');
