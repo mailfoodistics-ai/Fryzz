@@ -1,6 +1,4 @@
 import { all, first, nowIso, run, transaction } from '@/db/client';
-import { getSetting } from './settings';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { uuid } from '@/lib/ids';
 import { logAudit } from './audit';
 import type { AuthUser } from './auth';
@@ -157,101 +155,8 @@ export async function liveTokens(): Promise<FlowToken[]> {
 /** Work for the kitchen: orders that are not fully made yet. A token that the
  * waiter added items to comes back here, even when it was ready before. */
 export async function kitchenBoard(): Promise<FlowToken[]> {
-  // Try the cloud first. The kitchen then shows new orders even when the
-  // local sync is broken or slow.
-  const cloud = await kitchenBoardFromCloud().catch(() => null);
-  if (cloud) return cloud;
   const tokens = await tokensWhere(LIVE);
   return tokens.filter((token) => token.makeQty > 0);
-}
-
-/**
- * Reads the kitchen board straight from Supabase, with no local database.
- *
- * This is the first slice of the move away from SQLite. The kitchen no longer
- * waits for the sync to copy rows into the phone.
- */
-async function kitchenBoardFromCloud(): Promise<FlowToken[] | null> {
-  if (!isSupabaseConfigured()) return null;
-  const businessId = await getSetting<string | null>('supabase_business_id', null);
-  if (!businessId) return null;
-
-  const { data, error } = await supabase
-    .from('cloud_rows')
-    .select('table_name,row_id,data,deleted')
-    .eq('business_id', businessId)
-    .in('table_name', ['orders', 'order_items', 'kitchen_item_status'])
-    .eq('deleted', false);
-  if (error || !data) return null;
-
-  const orders = new Map<string, Record<string, unknown>>();
-  const itemsByOrder = new Map<string, Record<string, unknown>[]>();
-  const statusByItem = new Map<string, Record<string, unknown>>();
-  for (const row of data as { table_name: string; row_id: string; data: Record<string, unknown> }[]) {
-    const d = row.data ?? {};
-    if (row.table_name === 'orders') orders.set(String(d.id ?? row.row_id), d);
-    else if (row.table_name === 'order_items') {
-      const orderId = String(d.order_id ?? '');
-      if (!orderId) continue;
-      const list = itemsByOrder.get(orderId) ?? [];
-      list.push(d);
-      itemsByOrder.set(orderId, list);
-    } else if (row.table_name === 'kitchen_item_status') {
-      const itemId = String(d.order_item_id ?? '');
-      if (itemId) statusByItem.set(itemId, d);
-    }
-  }
-
-  const result: FlowToken[] = [];
-  for (const order of orders.values()) {
-    const status = String(order.status ?? '');
-    if (!LIVE.includes(status)) continue;
-    const orderId = String(order.id ?? '');
-    const items = itemsByOrder.get(orderId) ?? [];
-    const flowItems = items
-      .filter((item) => item.removed_at == null)
-      .map((item) => {
-        const st = statusByItem.get(String(item.id ?? ''));
-        const qty = Number(item.qty ?? 0);
-        const done = Math.max(0, Math.min(qty, Number(st?.done_qty ?? 0)));
-        const served = Math.max(0, Math.min(done, Number(st?.served_qty ?? 0)));
-        return {
-          id: String(item.id ?? ''),
-          name: String(item.name ?? ''),
-          qty,
-          doneQty: done,
-          servedQty: served,
-          notes: (item.notes ?? null) as string | null,
-          variant: (item.variant_name ?? null) as string | null,
-        };
-      });
-    const totalQty = flowItems.reduce((s, i) => s + i.qty, 0);
-    const doneQty = flowItems.reduce((s, i) => s + i.doneQty, 0);
-    const servedQty = flowItems.reduce((s, i) => s + i.servedQty, 0);
-    const makeQty = flowItems.reduce((s, i) => s + Math.max(0, i.qty - i.doneQty), 0);
-    const serveQty = flowItems.reduce((s, i) => s + Math.max(0, i.doneQty - i.servedQty), 0);
-    const token: FlowToken = {
-      id: orderId,
-      tokenNo: Number(order.token_no ?? 0),
-      status,
-      paymentStatus: String(order.payment_status ?? ''),
-      totalPaise: Number(order.total_paise ?? 0),
-      paidPaise: Number(order.paid_paise ?? 0),
-      createdAt: String(order.created_at ?? ''),
-      notes: (order.notes ?? null) as string | null,
-      items: flowItems,
-      itemCount: flowItems.length,
-      totalQty,
-      doneQty,
-      servedQty,
-      makeQty,
-      serveQty,
-      allDone: totalQty > 0 && doneQty >= totalQty,
-      allServed: totalQty > 0 && servedQty >= totalQty,
-    };
-    if (token.makeQty > 0) result.push(token);
-  }
-  return result.sort((a, b) => a.tokenNo - b.tokenNo);
 }
 
 /** Tokens where everything is made. The waiter serves these. */
