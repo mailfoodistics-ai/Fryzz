@@ -304,15 +304,30 @@ export async function authenticateByEmail(emailInput: string, password: string):
     console.warn('Cloud workspace link not saved yet:', error instanceof Error ? error.message : error);
   }
 
-  // Empty phone: pull the newest cloud backup before the account is added.
+  // Empty phone: read the shared cloud copy first. If that table is not there
+  // yet, download the newest cloud backup instead.
   let restoreProblem: string | null = null;
   const local = await first<{ n: number }>('SELECT COUNT(*) AS n FROM businesses');
   if ((local?.n ?? 0) === 0) {
+    const { cloudRowsAvailable, restoreFromCloudRows, isCloudRowsMissing } = await import('@/sync/cloudRows');
     try {
-      const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
-      await restoreLatestCloudSnapshot();
+      if (await cloudRowsAvailable()) {
+        await restoreFromCloudRows(membership.businessId);
+      } else {
+        const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
+        await restoreLatestCloudSnapshot();
+      }
     } catch (e) {
-      restoreProblem = e instanceof Error ? e.message : 'Try again.';
+      if (isCloudRowsMissing(e)) {
+        try {
+          const { restoreLatestCloudSnapshot } = await import('@/sync/supabaseSnapshot');
+          await restoreLatestCloudSnapshot();
+        } catch (fallbackError) {
+          restoreProblem = fallbackError instanceof Error ? fallbackError.message : 'Try again.';
+        }
+      } else {
+        restoreProblem = e instanceof Error ? e.message : 'Try again.';
+      }
     }
   }
 
@@ -490,10 +505,12 @@ export type DeviceRow = {
 
 export async function registerDevice(): Promise<DeviceRow> {
   const business = await requireBusiness();
-  const existing = await first<DeviceRow>('SELECT * FROM devices WHERE business_id = ? ORDER BY created_at LIMIT 1', [business.id]);
-  if (existing) {
-    await setSetting('device_id', existing.id);
-    return existing;
+  // Only the id saved on this phone names this phone. Another phone's device
+  // row comes down in the shared data, and must not be taken over.
+  const savedId = await getSetting<string | null>('device_id', null);
+  if (savedId) {
+    const saved = await first<DeviceRow>('SELECT * FROM devices WHERE id = ?', [savedId]);
+    if (saved) return saved;
   }
   const deviceName = Constants.deviceName ?? `${Platform.OS === 'android' ? 'Android' : 'Device'}`;
   const id = uuid();

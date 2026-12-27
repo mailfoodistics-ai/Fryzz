@@ -27,6 +27,9 @@ const PHONE_ONLY_SETTINGS = [
   'cloud_member_sync_result',
   'shared_pull_runs',
   'last_shared_pull_at',
+  'cloud_row_hashes',
+  'cloud_rows_pulled_at',
+  'cloud_rows_checked_at',
 ];
 const PHONE_ONLY_FILTER = PHONE_ONLY_SETTINGS.map((key) => `'${key}'`).join(', ');
 
@@ -231,8 +234,14 @@ async function tableColumns(table: string): Promise<string[]> {
 
 type ColumnDetails = { name: string; type: string; notnull: number; dflt_value: string | null; pk: number };
 
+const columnCache = new Map<string, ColumnDetails[]>();
+
 async function tableDetails(table: string): Promise<ColumnDetails[]> {
-  return all<ColumnDetails>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+  const cached = columnCache.get(table);
+  if (cached) return cached;
+  const columns = await all<ColumnDetails>(`PRAGMA table_info(${quoteIdentifier(table)})`);
+  columnCache.set(table, columns);
+  return columns;
 }
 
 async function resolveCloudWorkspace(): Promise<{ workspaceId: string; business: { id: string; name: string } }> {
@@ -286,7 +295,7 @@ async function downloadSharedTables(runIds: string[]): Promise<Record<string, Re
  * Writes one shared row on this phone. A newer local edit is kept, so a pull
  * never undoes work that this phone has not uploaded yet.
  */
-async function applySharedRow(
+export async function applySharedRow(
   table: string,
   row: Record<string, unknown>,
   businessId: string,

@@ -1,4 +1,5 @@
 import { all, first, nowIso, run } from '@/db/client';
+import { cloudRowsAvailable, hasPulledCloudRows, isCloudRowsMissing, pullCloudRows, pushCloudRows } from './cloudRows';
 import { getDeviceId } from '@/data/auth';
 import {
   hasNewerCloudBackup,
@@ -131,8 +132,30 @@ export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
   }
 }
 
-/** Upload this phone, then read every other phone. One sync unit for the app. */
+/**
+ * One sync unit for the app.
+ *
+ * With the shared cloud table, this phone sends only its changed rows and then
+ * reads the rows it has not seen. While the table is missing, the older full
+ * snapshot sync runs instead, so an older cloud project still works.
+ */
 export async function syncAll(): Promise<PushResult> {
+  try {
+    if (await cloudRowsAvailable()) {
+      // First run on this phone: read the shared rows first, so an older local
+      // copy cannot push over newer data from another phone.
+      if (!(await hasPulledCloudRows())) await pullCloudRows();
+      const pushed = await pushCloudRows();
+      await pullCloudRows();
+      return { ok: true, pushed, remaining: 0 };
+    }
+  } catch (error) {
+    if (!isCloudRowsMissing(error)) {
+      const message = readableSyncError(error instanceof Error ? error.message : 'Sync failed.');
+      return { ok: false, pushed: 0, remaining: 0, error: message };
+    }
+    console.warn('Shared cloud table not ready, using the snapshot sync.');
+  }
   const result = await pushPending();
   if (result.ok) await pullUntilCurrent();
   return result;

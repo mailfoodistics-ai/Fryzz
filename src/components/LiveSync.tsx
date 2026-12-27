@@ -2,7 +2,10 @@ import NetInfo from '@react-native-community/netinfo';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
+import { getSetting } from '@/data/settings';
+import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
+import { cloudRowsAvailable } from '@/sync/cloudRows';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 
@@ -41,6 +44,39 @@ export function LiveSync() {
       clearInterval(timer);
       unsubscribe();
       appState.remove();
+    };
+  }, [role]);
+
+  // Supabase Realtime tells this phone the moment another phone writes a row.
+  // A short wait joins a burst of writes into one sync, and the timer above is
+  // the fallback for a dropped socket.
+  useEffect(() => {
+    let active = true;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    void (async () => {
+      if (!(await cloudRowsAvailable())) return;
+      const workspaceId = await getSetting<string | null>('supabase_business_id', null);
+      if (!active || !workspaceId) return;
+      channel = supabase
+        .channel(`cloud_rows_${workspaceId}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'cloud_rows', filter: `business_id=eq.${workspaceId}` },
+          () => {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => {
+              const state = useSync.getState();
+              if (state.online && !state.syncing) void state.sync();
+            }, 900);
+          },
+        )
+        .subscribe();
+    })();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      channel?.unsubscribe();
     };
   }, [role]);
 
