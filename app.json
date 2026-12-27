@@ -3,7 +3,7 @@
     "name": "FRYZ",
     "slug": "fryz",
     "scheme": "fryz",
-    "version": "1.0.29",
+    "version": "1.0.30",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -17,13 +17,14 @@
     },
     "android": {
       "package": "com.fryz.pos",
-      "versionCode": 30,
+      "versionCode": 31,
       "adaptiveIcon": {
         "backgroundColor": "#232322",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
+      "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",

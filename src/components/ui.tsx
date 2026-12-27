@@ -79,17 +79,22 @@ export function Screen({
   );
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={edges}>
-      {scroll ? (
-        <ScrollView
-          contentContainerStyle={{ paddingBottom: spacing.xxxl, paddingHorizontal: padded ? spacing.lg : 0 }}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {children}
-        </ScrollView>
-      ) : (
-        body
-      )}
+      {/* Every form on a screen moves up with the keyboard. Padding works on
+          Android too, where the edge-to-edge window does not resize. */}
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={0}>
+        {scroll ? (
+          <ScrollView
+            contentContainerStyle={{ paddingBottom: spacing.xxxl * 2, paddingHorizontal: padded ? spacing.lg : 0 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+          >
+            {children}
+          </ScrollView>
+        ) : (
+          body
+        )}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -649,7 +654,9 @@ export function Sheet({
 }) {
   const { colors } = useTheme();
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose} statusBarTranslucent>
+    // No statusBarTranslucent: the Android modal window must resize with the
+    // keyboard, and that flag stops the resize.
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <KeyboardAvoidingView
         // Padding works on Android too. A translucent modal does not resize
         // with the keyboard, so the fields must move up above it.
@@ -681,8 +688,7 @@ export function Sheet({
             // Extra room below the last field, so the keyboard never covers it.
             contentContainerStyle={{ paddingBottom: spacing.xxxl, paddingTop: spacing.sm }}
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            automaticallyAdjustKeyboardInsets
+            keyboardDismissMode="on-drag"
             showsVerticalScrollIndicator={false}
           >
             {children}

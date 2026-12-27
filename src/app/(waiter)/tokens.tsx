@@ -1,13 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { ProductBrowser, type AddPayload } from '@/components/ProductBrowser';
 import { ReceiptSheet } from '@/components/ReceiptSheet';
 import { Badge, Button, Card, EmptyState, Header, Screen, SectionTitle, Sheet, Txt } from '@/components/ui';
-import { liveTokens, type LiveToken } from '@/data/kitchenFlow';
+import { liveTokens, type FlowToken } from '@/data/kitchenFlow';
+import { appendItems } from '@/data/orders';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
+import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
@@ -18,174 +21,158 @@ function clock(value: string): string {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function statusFor(token: LiveToken): { label: string; tone: 'warning' | 'success' | 'neutral' } {
-  if (token.status === 'ready') return { label: 'Ready', tone: 'success' };
-  if (token.status === 'preparing') return { label: 'Making', tone: 'warning' };
+function stageOf(token: FlowToken): { label: string; tone: 'neutral' | 'warning' | 'success' | 'brand' } {
+  if (token.allServed) return { label: 'Served', tone: 'success' };
+  if (token.allDone) return { label: 'Ready', tone: 'brand' };
+  if (token.doneQty > 0) return { label: 'Making', tone: 'warning' };
   return { label: 'New', tone: 'neutral' };
 }
 
-export default function WaiterTokensScreen() {
+export default function WaiterLiveScreen() {
   const { colors } = useTheme();
   const router = useRouter();
-  const [openToken, setOpenToken] = useState<LiveToken | null>(null);
-  const [receiptFor, setReceiptFor] = useState<string | null>(null);
+  const user = useAuth((state) => state.user);
   const sync = useSync((state) => state.sync);
-  const syncing = useSync((state) => state.syncing);
-  const pending = useSync((state) => state.pending);
+  const queryClient = useQueryClient();
 
-  // The waiter phone reads the local database. The live sync fills it from the
-  // cloud, and this short refetch shows new orders and kitchen taps fast.
   const tokens = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 4000 });
 
-  const ready = (tokens.data ?? []).filter((token) => token.status === 'ready');
-  const making = (tokens.data ?? []).filter((token) => token.status !== 'ready');
+  const [addFor, setAddFor] = useState<FlowToken | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [added, setAdded] = useState(0);
+  const [receiptFor, setReceiptFor] = useState<string | null>(null);
+
+  const openAdd = (token: FlowToken) => {
+    setAddFor(token);
+    setAdded(0);
+    setError(null);
+  };
+
+  const addItem = async (payload: AddPayload) => {
+    if (!addFor || !user || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await appendItems(
+        addFor.id,
+        [
+          {
+            menuItemId: payload.menuItemId,
+            name: payload.name,
+            qty: 1,
+            unitPricePaise: payload.unitPricePaise,
+            gstRate: payload.gstRate,
+            variantName: payload.variantName,
+            addons: payload.addons,
+            notes: payload.notes,
+          },
+        ],
+        user,
+      );
+      setAdded((count) => count + 1);
+      await queryClient.invalidateQueries({ queryKey: ['liveTokens'] });
+      await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });
+      void sync();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not add the item.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <Screen padded scroll>
-      <Header title="Live tokens" subtitle={tokens.data?.length ? `${tokens.data.length} open` : 'No open tokens'} />
+      <Header title="Live orders" subtitle={tokens.data?.length ? `${tokens.data.length} open` : 'No open tokens'} />
 
-      <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
-        <WaiterAction icon="add-circle" label="New order" accent onPress={() => router.push('/new' as never)} />
-        <WaiterAction icon="checkmark-done" label={`Serve${ready.length ? ` · ${ready.length}` : ''}`} onPress={() => router.push('/serve' as never)} />
-        <WaiterAction
-          icon="cloud-upload-outline"
-          label={syncing ? 'Syncing' : pending > 0 ? `${pending} to send` : 'Sync'}
-          onPress={() => void sync()}
-        />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.md }}>
+        <QuickTile icon="add-circle" label="Billing" accent onPress={() => router.push('/new' as never)} />
+        <QuickTile icon="receipt-outline" label="Live orders" onPress={() => router.push('/tokens' as never)} />
+        <QuickTile icon="checkmark-done" label="Serve" onPress={() => router.push('/serve' as never)} />
+        <QuickTile icon="cash-outline" label="Bill" onPress={() => router.push('/bill' as never)} />
       </View>
 
-      {ready.length ? (
-        <Pressable onPress={() => router.push('/serve' as never)} accessibilityRole="button" style={{ marginBottom: spacing.md }}>
-          <Card tone="dark" style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
-            <View style={{ width: 42, height: 42, borderRadius: radius.pill, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="notifications" size={20} color="#202321" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontFamily: font.semibold, fontSize: 14, color: '#F7F4EC' }}>
-                {ready.length} {ready.length === 1 ? 'token is' : 'tokens are'} ready
-              </Text>
-              <Text style={{ fontFamily: font.regular, fontSize: 11, color: '#B9BDB4' }}>Tap to open Serve and hand over.</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color="#B9BDB4" />
-          </Card>
-        </Pressable>
+      {!tokens.isLoading && !(tokens.data ?? []).length ? (
+        <EmptyState icon="receipt-outline" title="No open tokens" message="Tap Billing to start an order." />
       ) : null}
 
-      <SectionTitle title="Ready to serve" action={<Txt variant="small" tone="muted">{ready.length}</Txt>} />
-      {ready.length === 0 ? (
-        <Card>
-          <Txt variant="small" tone="muted">Nothing ready yet. The kitchen marks items done here.</Txt>
-        </Card>
-      ) : null}
       <View style={{ gap: spacing.sm }}>
-        {ready.map((token) => (
-          <Card key={token.id}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-              <View style={{ width: 44, height: 44, borderRadius: radius.pill, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-                <Text style={{ fontFamily: font.bold, fontSize: 16, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Txt variant="bodyStrong">Token {formatToken(token.tokenNo)}</Txt>
-                <Txt variant="small" tone="muted">
-                  {token.itemCount} {token.itemCount === 1 ? 'item' : 'items'} · {formatPaise(token.totalPaise)}
-                </Txt>
-              </View>
-              <Badge label="Ready" tone="success" size="sm" />
-            </View>
-            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
-              <Button title="Serve" icon="checkmark-done-outline" onPress={() => router.push('/serve' as never)} style={{ flex: 1 }} size="sm" />
-              <Button title="Token" variant="outline" icon="print-outline" size="sm" onPress={() => setReceiptFor(token.id)} style={{ flex: 1 }} />
-            </View>
-          </Card>
-        ))}
-      </View>
-
-      <SectionTitle title="In the kitchen" action={<Txt variant="small" tone="muted">{making.length}</Txt>} />
-      {making.length === 0 ? (
-        <EmptyState icon="flame-outline" title="Kitchen is clear" message="New orders show here as soon as you save them." />
-      ) : null}
-      <View style={{ gap: spacing.sm }}>
-        {making.map((token) => {
-          const status = statusFor(token);
+        {(tokens.data ?? []).map((token) => {
+          const stage = stageOf(token);
           return (
-            <Pressable key={token.id} onPress={() => setOpenToken(token)} accessibilityRole="button">
-              <Card>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
-                  <View style={{ width: 44, height: 44, borderRadius: radius.pill, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
-                    <Text style={{ fontFamily: font.bold, fontSize: 16, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Txt variant="bodyStrong">Token {formatToken(token.tokenNo)}</Txt>
-                    <Txt variant="small" tone="muted">
-                      {token.doneCount}/{token.itemCount} made · {clock(token.createdAt)} · {formatPaise(token.totalPaise)}
-                    </Txt>
-                  </View>
-                  <Badge label={status.label} tone={status.tone} size="sm" />
+            <Card key={token.id} style={{ gap: spacing.sm }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                <View style={{ width: 48, height: 48, borderRadius: radius.md, backgroundColor: colors.bgSecondary, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
                 </View>
-                <View style={{ marginTop: spacing.sm, gap: 3 }}>
-                  {token.items.map((item) => (
-                    <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Ionicons
-                        name={item.done ? 'checkmark-circle' : 'ellipse-outline'}
-                        size={14}
-                        color={item.done ? colors.success : colors.textSecondary}
-                      />
-                      <Text style={{ fontFamily: item.done ? font.regular : font.semibold, fontSize: 12, color: item.done ? colors.textSecondary : colors.text, flex: 1 }}>
-                        {item.name} × {item.qty}
-                      </Text>
-                    </View>
-                  ))}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Txt variant="bodyStrong" numberOfLines={1}>Token {formatToken(token.tokenNo)}</Txt>
+                  <Txt variant="small" tone="muted" numberOfLines={1}>
+                    {clock(token.createdAt)} · {token.itemCount} {token.itemCount === 1 ? 'item' : 'items'} · {formatPaise(token.totalPaise)}
+                  </Txt>
                 </View>
-              </Card>
-            </Pressable>
+                <Badge label={stage.label} tone={stage.tone} size="sm" />
+              </View>
+
+              <View style={{ gap: 4 }}>
+                {token.items.map((item) => (
+                  <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                    <Text style={{ fontFamily: font.semibold, fontSize: 13, color: colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>
+                      {item.name} × {item.qty}
+                    </Text>
+                    <Text style={{ fontFamily: font.medium, fontSize: 11, color: colors.textSecondary }}>
+                      made {item.doneQty}/{item.qty} · served {item.servedQty}/{item.qty}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                <Button title="Add items" icon="add" size="sm" variant="outline" style={{ flex: 1 }} onPress={() => openAdd(token)} />
+                <Button title="Token" icon="print-outline" size="sm" variant="outline" style={{ flex: 1 }} onPress={() => setReceiptFor(token.id)} />
+              </View>
+            </Card>
           );
         })}
       </View>
 
-      <Sheet visible={!!openToken} onClose={() => setOpenToken(null)} title={openToken ? `Token ${formatToken(openToken.tokenNo)}` : ''} tall>
-        {openToken ? (
-          <View>
-            <Txt variant="small" tone="muted">
-              {openToken.itemCount} items · {formatPaise(openToken.totalPaise)} · {openToken.paymentStatus === 'paid' ? 'Paid' : 'Payment due'}
-            </Txt>
-            <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
-              {openToken.items.map((item) => (
-                <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-                  <Text style={{ fontFamily: font.semibold, fontSize: 13, color: colors.text, flex: 1 }}>
-                    {item.name} × {item.qty}
-                  </Text>
-                  <Badge label={item.done ? 'Made' : 'Waiting'} tone={item.done ? 'success' : 'neutral'} size="sm" />
-                </View>
-              ))}
-            </View>
-            {openToken.notes ? (
-              <Txt variant="small" tone="muted" style={{ marginTop: spacing.md }}>
-                Note: {openToken.notes}
-              </Txt>
-            ) : null}
-            <View style={{ gap: spacing.sm, marginTop: spacing.lg }}>
-              <Button title="Print token" icon="print-outline" onPress={() => { setOpenToken(null); setReceiptFor(openToken.id); }} />
-              <Button title="Close" variant="ghost" onPress={() => setOpenToken(null)} />
-            </View>
-          </View>
-        ) : null}
+      {tokens.data?.length ? (
+        <>
+          <SectionTitle title="How it works" />
+          <Txt variant="small" tone="muted">
+            The kitchen marks what it made. Serve gives the food. Bill takes the money. A token can take more items until
+            the bill is closed, and the kitchen sees the new quantity at once.
+          </Txt>
+        </>
+      ) : null}
+
+      <Sheet
+        visible={!!addFor}
+        onClose={() => setAddFor(null)}
+        title={addFor ? `Add items · token ${formatToken(addFor.tokenNo)}` : ''}
+        tall
+        footer={<Button title={added ? `Done · ${added} added` : 'Close'} onPress={() => setAddFor(null)} />}
+      >
+        {error ? (
+          <Txt variant="small" tone="error" style={{ marginBottom: spacing.sm }}>{error}</Txt>
+        ) : added ? (
+          <Txt variant="small" tone="success" style={{ marginBottom: spacing.sm }}>
+            {added} {added === 1 ? 'item' : 'items'} added. The kitchen sees the new quantity.
+          </Txt>
+        ) : (
+          <Txt variant="small" tone="muted" style={{ marginBottom: spacing.sm }}>Tap an item to add it to this token.</Txt>
+        )}
+        {addFor ? <ProductBrowser columns={2} onAdd={(payload) => void addItem(payload)} /> : null}
       </Sheet>
 
       {receiptFor ? (
-        <ReceiptSheet
-          orderId={receiptFor}
-          template="token"
-          visible={!!receiptFor}
-          autoPrint={false}
-          onClose={() => setReceiptFor(null)}
-        />
+        <ReceiptSheet orderId={receiptFor} template="token" visible={!!receiptFor} autoPrint={false} onClose={() => setReceiptFor(null)} />
       ) : null}
     </Screen>
   );
 }
 
-/** One big tile, so the waiter reaches the main task in one tap. */
-function WaiterAction({
+function QuickTile({
   icon,
   label,
   onPress,
@@ -203,8 +190,9 @@ function WaiterAction({
       accessibilityRole="button"
       accessibilityLabel={label}
       style={({ pressed }) => ({
-        flex: 1,
-        minHeight: 74,
+        flexBasis: '47%',
+        flexGrow: 1,
+        minHeight: 68,
         borderRadius: radius.lg,
         backgroundColor: accent ? colors.brand : colors.card,
         borderWidth: accent ? 0 : 1,
@@ -212,15 +200,12 @@ function WaiterAction({
         padding: spacing.sm,
         alignItems: 'center',
         justifyContent: 'center',
-        gap: 6,
+        gap: 5,
         opacity: pressed ? 0.85 : 1,
       })}
     >
-      <Ionicons name={icon} size={22} color={accent ? '#202321' : colors.brandDark} />
-      <Text
-        style={{ fontFamily: font.semibold, fontSize: 11, color: accent ? '#202321' : colors.text, textAlign: 'center' }}
-        numberOfLines={1}
-      >
+      <Ionicons name={icon} size={21} color={accent ? '#202321' : colors.brandDark} />
+      <Text style={{ fontFamily: font.semibold, fontSize: 11, color: accent ? '#202321' : colors.text }} numberOfLines={1}>
         {label}
       </Text>
     </Pressable>

@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { liveTokens, type LiveToken } from '@/data/kitchenFlow';
+import { liveTokens, type FlowToken } from '@/data/kitchenFlow';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
 import { notifyNow, prepareNotifications } from '@/lib/notifications';
@@ -16,7 +16,7 @@ import { font, spacing } from '@/theme/tokens';
 
 type Message = { title: string; body: string };
 
-function newOrderMessage(token: LiveToken, role: StaffRole): Message {
+function newOrderMessage(token: FlowToken, role: StaffRole): Message {
   if (role === 'kitchen') {
     return {
       title: `New order · token ${formatToken(token.tokenNo)}`,
@@ -46,7 +46,7 @@ export function NotificationsBridge() {
   const user = useAuth((state) => state.user);
   const role = user?.role ?? null;
   const [banner, setBanner] = useState<Message | null>(null);
-  const previous = useRef<Map<string, LiveToken> | null>(null);
+  const previous = useRef<Map<string, FlowToken> | null>(null);
   const previousReady = useRef<Set<string> | null>(null);
 
   useEffect(() => {
@@ -77,10 +77,10 @@ export function NotificationsBridge() {
         const old = before.get(token.id);
         if (!old) {
           messages.push(newOrderMessage(token, role));
-        } else if (token.itemCount > old.itemCount) {
+        } else if (token.itemCount > old.itemCount || token.totalQty > old.totalQty) {
           messages.push({
             title: `Token ${formatToken(token.tokenNo)} has more items`,
-            body: `${token.itemCount} ${token.itemCount === 1 ? 'item' : 'items'} now.`,
+            body: `${token.totalQty} portions now.`,
           });
         }
       }

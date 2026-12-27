@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Badge, Button, Card, Header, Screen, SectionTitle, Txt } from '@/components/ui';
 import { kitchenQueue } from '@/data/kitchen';
-import { updateOrderStatus } from '@/data/orders';
+import { finishToken } from '@/data/kitchenFlow';
 import { formatPaise } from '@/lib/money';
 import { formatToken } from '@/lib/token';
 import { useAuth } from '@/state/auth';
@@ -53,7 +53,8 @@ export default function KitchenScreen() {
     setBusyId(orderId);
     setError(null);
     try {
-      await updateOrderStatus(orderId, 'ready', user);
+      // Mark every item as made, so the waiter phone gets the ready token.
+      await finishToken(orderId, user);
       await queryClient.invalidateQueries({ queryKey: ['kitchenQueue'] });
       await queryClient.invalidateQueries({ queryKey: ['activeOrders'] });
       await queryClient.invalidateQueries({ queryKey: ['openStats'] });

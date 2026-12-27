@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Redirect, Tabs } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { LiveSync } from '@/components/LiveSync';
-import { kitchenOrderBoard } from '@/data/kitchenFlow';
+import { kitchenBoard } from '@/data/kitchenFlow';
 import { homeForRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -13,14 +13,13 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName }[] = [
   { name: 'board', title: 'Orders', icon: 'flame-outline', activeIcon: 'flame' },
-  { name: 'items', title: 'Items', icon: 'list-outline', activeIcon: 'list' },
   { name: 'account', title: 'More', icon: 'person-outline', activeIcon: 'person' },
 ];
 
 export default function KitchenLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
-  const board = useQuery({ queryKey: ['kitchenOrderBoard'], queryFn: kitchenOrderBoard, refetchInterval: 4000 });
+  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 4000 });
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'kitchen') return <Redirect href={homeForRole(user.role) as never} />;

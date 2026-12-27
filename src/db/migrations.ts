@@ -575,4 +575,13 @@ CREATE INDEX IF NOT EXISTS ix_item_status_order ON kitchen_item_status(order_id)
 CREATE INDEX IF NOT EXISTS ix_item_status_item ON kitchen_item_status(order_item_id);
 ALTER TABLE orders ADD COLUMN served_at TEXT;
 `,
+  // v9 - partial quantities. The kitchen can finish 2 of 5 fries, and the
+  // waiter can serve 2 now and 3 later. The bill waits for the rest.
+  `
+ALTER TABLE kitchen_item_status ADD COLUMN done_qty INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE kitchen_item_status ADD COLUMN served_qty INTEGER NOT NULL DEFAULT 0;
+UPDATE kitchen_item_status
+  SET done_qty = COALESCE((SELECT oi.qty FROM order_items oi WHERE oi.id = kitchen_item_status.order_item_id), 1)
+  WHERE status = 'done' AND done_qty = 0;
+`,
 ];

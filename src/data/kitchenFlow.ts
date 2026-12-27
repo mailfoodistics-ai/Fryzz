@@ -8,25 +8,28 @@ import { requireBusiness } from './settings';
 /**
  * The live order flow between the waiter phone and the kitchen phone.
  *
- * 1. The waiter makes an order. It is open.
- * 2. The kitchen marks each item done. The order becomes preparing, then ready.
- * 3. The waiter serves the ready token and takes payment. The order completes.
+ * 1. The waiter takes the order. It is open.
+ * 2. The kitchen marks made quantities, one item at a time (2 of 5 fries).
+ *    When every quantity is made, the token is ready.
+ * 3. The waiter serves quantities, also partly (2 now, 3 later).
+ * 4. The waiter bills the token when every quantity is served. People can still
+ *    add items before the bill closes. Then the kitchen gets the new quantity.
  *
- * One small table, kitchen_item_status, holds the per-item state. It has
- * updated_at, so the sync keeps the newest kitchen tap on every phone.
+ * One small table holds the per-item counts. It carries updated_at, so the
+ * newest kitchen tap wins on every phone after a sync.
  */
 
-export type BoardItem = {
+export type FlowItem = {
   id: string;
   name: string;
   qty: number;
+  doneQty: number;
+  servedQty: number;
   notes: string | null;
   variant: string | null;
-  done: boolean;
-  doneAt: string | null;
 };
 
-export type LiveToken = {
+export type FlowToken = {
   id: string;
   tokenNo: number;
   status: string;
@@ -35,19 +38,25 @@ export type LiveToken = {
   paidPaise: number;
   createdAt: string;
   notes: string | null;
-  items: BoardItem[];
-  doneCount: number;
+  items: FlowItem[];
   itemCount: number;
+  totalQty: number;
+  doneQty: number;
+  servedQty: number;
+  makeQty: number;
+  serveQty: number;
+  allDone: boolean;
+  allServed: boolean;
 };
 
 export type ItemDemand = {
   name: string;
   qty: number;
-  rows: { orderId: string; itemId: string; tokenNo: number; qty: number; done: boolean; notes: string | null }[];
+  rows: { orderId: string; itemId: string; tokenNo: number; qty: number; notes: string | null }[];
 };
 
-type LiveOrderRow = {
-  id: string;
+type Row = {
+  order_id: string;
   token_no: number;
   status: string;
   payment_status: string;
@@ -55,104 +64,114 @@ type LiveOrderRow = {
   paid_paise: number;
   notes: string | null;
   created_at: string;
+  item_id: string;
+  name: string;
+  qty: number;
+  item_notes: string | null;
+  variant_name: string | null;
+  done_qty: number;
+  served_qty: number;
 };
 
-async function itemsFor(orders: LiveOrderRow[]): Promise<LiveToken[]> {
-  if (!orders.length) return [];
-  const ids = orders.map((order) => order.id);
-  const items = await all<{
-    id: string;
-    order_id: string;
-    name: string;
-    qty: number;
-    notes: string | null;
-    variant_name: string | null;
-    status: string | null;
-    done_at: string | null;
-  }>(
-    `SELECT oi.id, oi.order_id, oi.name, oi.qty, oi.notes, oi.variant_name,
-            s.status, s.updated_at AS done_at
-     FROM order_items oi
+async function tokensWhere(statuses: string[]): Promise<FlowToken[]> {
+  const rows = await all<Row>(
+    `SELECT o.id AS order_id, o.token_no, o.status, o.payment_status, o.total_paise, o.paid_paise,
+            o.notes, o.created_at,
+            oi.id AS item_id, oi.name, oi.qty, oi.notes AS item_notes, oi.variant_name,
+            COALESCE(s.done_qty, 0) AS done_qty, COALESCE(s.served_qty, 0) AS served_qty
+     FROM orders o
+     JOIN order_items oi ON oi.order_id = o.id AND oi.removed_at IS NULL
      LEFT JOIN kitchen_item_status s ON s.order_item_id = oi.id
-     WHERE oi.order_id IN (${ids.map(() => '?').join(',')}) AND oi.removed_at IS NULL
-     ORDER BY oi.created_at`,
-    ids,
+     WHERE o.status IN (${statuses.map(() => '?').join(',')})
+     ORDER BY o.token_no ASC, oi.created_at ASC
+     LIMIT 600`,
+    statuses,
   );
-  return orders.map((order) => {
-    const rows = items
-      .filter((item) => item.order_id === order.id)
-      .map((item) => ({
-        id: item.id,
-        name: item.name,
-        qty: item.qty,
-        notes: item.notes,
-        variant: item.variant_name,
-        done: item.status === 'done',
-        doneAt: item.done_at,
-      }));
-    return {
-      id: order.id,
-      tokenNo: order.token_no,
-      status: order.status,
-      paymentStatus: order.payment_status,
-      totalPaise: order.total_paise,
-      paidPaise: order.paid_paise,
-      createdAt: order.created_at,
-      notes: order.notes,
-      items: rows,
-      doneCount: rows.filter((row) => row.done).length,
-      itemCount: rows.length,
+
+  const map = new Map<string, FlowToken>();
+  for (const row of rows) {
+    const token = map.get(row.order_id) ?? {
+      id: row.order_id,
+      tokenNo: row.token_no,
+      status: row.status,
+      paymentStatus: row.payment_status,
+      totalPaise: row.total_paise,
+      paidPaise: row.paid_paise,
+      createdAt: row.created_at,
+      notes: row.notes,
+      items: [],
+      itemCount: 0,
+      totalQty: 0,
+      doneQty: 0,
+      servedQty: 0,
+      makeQty: 0,
+      serveQty: 0,
+      allDone: false,
+      allServed: false,
     };
-  });
+    const done = Math.max(0, Math.min(row.qty, row.done_qty));
+    const served = Math.max(0, Math.min(done, row.served_qty));
+    token.items.push({
+      id: row.item_id,
+      name: row.name,
+      qty: row.qty,
+      doneQty: done,
+      servedQty: served,
+      notes: row.item_notes,
+      variant: row.variant_name,
+    });
+    token.itemCount += 1;
+    token.totalQty += row.qty;
+    token.doneQty += done;
+    token.servedQty += served;
+    token.makeQty += Math.max(0, row.qty - done);
+    token.serveQty += Math.max(0, done - served);
+    map.set(row.order_id, token);
+  }
+  for (const token of map.values()) {
+    token.allDone = token.totalQty > 0 && token.doneQty >= token.totalQty;
+    token.allServed = token.totalQty > 0 && token.servedQty >= token.totalQty;
+  }
+  return Array.from(map.values()).sort((a, b) => a.tokenNo - b.tokenNo);
 }
 
-const LIVE_ORDER_COLUMNS = `id, token_no, status, payment_status, total_paise, paid_paise, notes, created_at`;
+const LIVE = ['open', 'preparing', 'ready'];
 
-/** Open, preparing and ready tokens, oldest first. Used by the waiter phone. */
-export async function liveTokens(): Promise<LiveToken[]> {
-  const orders = await all<LiveOrderRow>(
-    `SELECT ${LIVE_ORDER_COLUMNS} FROM orders
-     WHERE status IN ('open','preparing','ready')
-     ORDER BY token_no ASC LIMIT 200`,
-  );
-  return itemsFor(orders);
+/** Every open token. The waiter adds items and the kitchen makes them. */
+export async function liveTokens(): Promise<FlowToken[]> {
+  return tokensWhere(LIVE);
 }
 
-/** Only the tokens that the kitchen finished. The waiter serves these. */
-export async function readyTokens(): Promise<LiveToken[]> {
-  const orders = await all<LiveOrderRow>(
-    `SELECT ${LIVE_ORDER_COLUMNS} FROM orders WHERE status = 'ready' ORDER BY token_no ASC LIMIT 100`,
-  );
-  return itemsFor(orders);
+/** Work for the kitchen: orders that are not fully made yet. A token that the
+ * waiter added items to comes back here, even when it was ready before. */
+export async function kitchenBoard(): Promise<FlowToken[]> {
+  const tokens = await tokensWhere(LIVE);
+  return tokens.filter((token) => token.makeQty > 0);
 }
 
-/** Orders the kitchen still has to make. A ready order leaves this board. */
-export async function kitchenOrderBoard(): Promise<LiveToken[]> {
-  const orders = await all<LiveOrderRow>(
-    `SELECT ${LIVE_ORDER_COLUMNS} FROM orders
-     WHERE status IN ('open','preparing')
-     ORDER BY token_no ASC LIMIT 100`,
-  );
-  return itemsFor(orders);
+/** Tokens where everything is made. The waiter serves these. */
+export async function serveTokens(): Promise<FlowToken[]> {
+  const tokens = await tokensWhere(LIVE);
+  return tokens.filter((token) => token.allDone && token.serveQty > 0);
 }
 
-/** The same open work, grouped by item name: Fries 10, Burger 4, and so on. */
-export async function kitchenItemDemand(): Promise<ItemDemand[]> {
-  const tokens = await kitchenOrderBoard();
+/** Tokens where everything is served. The waiter bills these. */
+export async function billTokens(): Promise<FlowToken[]> {
+  const tokens = await tokensWhere(LIVE);
+  return tokens.filter((token) => token.allServed);
+}
+
+/** What to make, grouped by item name, with each token that needs it. */
+export async function kitchenDemand(): Promise<ItemDemand[]> {
+  const tokens = await kitchenBoard();
   const map = new Map<string, ItemDemand>();
   for (const token of tokens) {
     for (const item of token.items) {
-      if (item.done) continue;
+      const left = item.qty - item.doneQty;
+      if (left <= 0) continue;
       const entry = map.get(item.name) ?? { name: item.name, qty: 0, rows: [] };
-      entry.qty += item.qty;
-      entry.rows.push({
-        orderId: token.id,
-        itemId: item.id,
-        tokenNo: token.tokenNo,
-        qty: item.qty,
-        done: item.done,
-        notes: item.notes,
-      });
+      entry.qty += left;
+      entry.rows.push({ orderId: token.id, itemId: item.id, tokenNo: token.tokenNo, qty: left, notes: item.notes });
       map.set(item.name, entry);
     }
   }
@@ -160,105 +179,176 @@ export async function kitchenItemDemand(): Promise<ItemDemand[]> {
 }
 
 async function orderStatusFromItems(orderId: string): Promise<'open' | 'preparing' | 'ready'> {
-  const counts = await first<{ total: number; done: number }>(
-    `SELECT COUNT(*) AS total,
-            COALESCE(SUM(CASE WHEN s.status = 'done' THEN 1 ELSE 0 END), 0) AS done
+  const counts = await first<{ total: number; done: number; served: number }>(
+    `SELECT COALESCE(SUM(oi.qty), 0) AS total,
+            COALESCE(SUM(MIN(oi.qty, COALESCE(s.done_qty, 0))), 0) AS done,
+            COALESCE(SUM(MIN(oi.qty, COALESCE(s.served_qty, 0))), 0) AS served
      FROM order_items oi
      LEFT JOIN kitchen_item_status s ON s.order_item_id = oi.id
      WHERE oi.order_id = ? AND oi.removed_at IS NULL`,
     [orderId],
   );
   const total = counts?.total ?? 0;
-  const done = counts?.done ?? 0;
-  if (total > 0 && done >= total) return 'ready';
-  if (done > 0) return 'preparing';
+  if (total > 0 && (counts?.done ?? 0) >= total) return 'ready';
+  if ((counts?.done ?? 0) > 0) return 'preparing';
   return 'open';
 }
 
-/** The kitchen taps Done on one item. This also moves the token status. */
-export async function setItemDone(itemId: string, done: boolean, actor: AuthUser): Promise<string> {
+/** Writes new made and served counts for one item, then moves the token status. */
+async function writeCounts(
+  itemId: string,
+  wantDone: number,
+  wantServed: number,
+  actor: AuthUser,
+  eventType: string,
+): Promise<FlowToken | null> {
   const item = await first<{ id: string; order_id: string; name: string; qty: number }>(
     'SELECT id, order_id, name, qty FROM order_items WHERE id = ? AND removed_at IS NULL',
     [itemId],
   );
   if (!item) throw new Error('This item is not on the token.');
-  const order = await first<{ id: string; status: string }>('SELECT id, status FROM orders WHERE id = ?', [item.order_id]);
+  const order = await first<{ status: string }>('SELECT status FROM orders WHERE id = ?', [item.order_id]);
   if (!order) throw new Error('Order not found.');
-  if (!['open', 'preparing', 'ready'].includes(order.status)) {
-    throw new Error('This token is already finished.');
-  }
+  if (!LIVE.includes(order.status)) throw new Error('This token is already billed.');
 
-  let nextStatus = order.status;
+  const doneQty = Math.max(0, Math.min(item.qty, Math.floor(wantDone)));
+  const servedQty = Math.max(0, Math.min(doneQty, Math.floor(wantServed)));
+
   await transaction(async () => {
     const business = await requireBusiness();
     const now = nowIso();
     await run(
-      `INSERT INTO kitchen_item_status (id, business_id, order_id, order_item_id, status, updated_by, updated_at, sync_status)
-       VALUES (?,?,?,?,?,?,?,'pending')
-       ON CONFLICT(id) DO UPDATE SET status = excluded.status, updated_by = excluded.updated_by, updated_at = excluded.updated_at, sync_status = 'pending'`,
-      [item.id, business.id, item.order_id, item.id, done ? 'done' : 'pending', actor.id, now],
+      `INSERT INTO kitchen_item_status (id, business_id, order_id, order_item_id, status, done_qty, served_qty, updated_by, updated_at, sync_status)
+       VALUES (?,?,?,?,?,?,?,?,?,'pending')
+       ON CONFLICT(id) DO UPDATE SET
+         done_qty = excluded.done_qty,
+         served_qty = excluded.served_qty,
+         status = excluded.status,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at,
+         sync_status = 'pending'`,
+      [
+        item.id,
+        business.id,
+        item.order_id,
+        item.id,
+        doneQty >= item.qty ? 'done' : 'pending',
+        doneQty,
+        servedQty,
+        actor.id,
+        now,
+      ],
     );
-    nextStatus = await orderStatusFromItems(item.order_id);
-    // Touching updated_at makes this newer order row win on the other phones.
+    const status = await orderStatusFromItems(item.order_id);
     await run('UPDATE orders SET status = ?, updated_at = ?, version = version + 1 WHERE id = ?', [
-      nextStatus,
+      status,
       now,
       item.order_id,
     ]);
     await run('INSERT INTO order_events (id, order_id, type, data_json, actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,?)', [
       uuid(),
       item.order_id,
-      done ? 'kitchen:item_done' : 'kitchen:item_undo',
-      JSON.stringify({ name: item.name, qty: item.qty }),
+      eventType,
+      JSON.stringify({ name: item.name, qty: item.qty, done: doneQty, served: servedQty }),
       actor.id,
       actor.name,
       now,
     ]);
   });
-  return nextStatus;
+  const tokens = await tokensWhere(LIVE);
+  return tokens.find((token) => token.id === item.order_id) ?? null;
 }
 
-/** Marks every item of one token done in one tap. */
-export async function setOrderDone(orderId: string, actor: AuthUser): Promise<string> {
-  const items = await all<{ id: string }>(
-    `SELECT oi.id FROM order_items oi
-     LEFT JOIN kitchen_item_status s ON s.order_item_id = oi.id
-     WHERE oi.order_id = ? AND oi.removed_at IS NULL AND COALESCE(s.status, 'pending') <> 'done'`,
-    [orderId],
+async function currentCounts(itemId: string): Promise<{ qty: number; done: number; served: number }> {
+  const row = await first<{ qty: number; done: number; served: number }>(
+    `SELECT oi.qty, COALESCE(s.done_qty, 0) AS done, COALESCE(s.served_qty, 0) AS served
+     FROM order_items oi LEFT JOIN kitchen_item_status s ON s.order_item_id = oi.id
+     WHERE oi.id = ?`,
+    [itemId],
   );
-  let status = 'open';
-  for (const item of items) {
-    status = await setItemDone(item.id, true, actor);
-  }
-  return status;
+  if (!row) throw new Error('This item is not on the token.');
+  return { qty: row.qty, done: row.done, served: row.served };
 }
 
-/** The waiter serves a ready token. Takes the payment first when it is due. */
-export async function serveToken(
+/** The kitchen made one more portion. */
+export async function addMade(itemId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const now = await currentCounts(itemId);
+  return writeCounts(itemId, now.done + 1, now.served, actor, 'kitchen:item_done');
+}
+
+/** The kitchen made everything left on this item. */
+export async function finishItem(itemId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const now = await currentCounts(itemId);
+  return writeCounts(itemId, now.qty, now.served, actor, 'kitchen:item_done');
+}
+
+/** The kitchen made everything on this token. */
+export async function finishToken(orderId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const tokens = await kitchenBoard();
+  const token = tokens.find((row) => row.id === orderId);
+  if (!token) return null;
+  for (const item of token.items) {
+    if (item.doneQty >= item.qty) continue;
+    await writeCounts(item.id, item.qty, item.servedQty, actor, 'kitchen:item_done');
+  }
+  const next = await tokensWhere(LIVE);
+  return next.find((row) => row.id === orderId) ?? null;
+}
+
+/** The waiter served one more portion of this item. */
+export async function addServed(itemId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const now = await currentCounts(itemId);
+  if (now.served >= now.done) throw new Error('The kitchen has not made this one yet.');
+  return writeCounts(itemId, now.done, now.served + 1, actor, 'waiter:item_served');
+}
+
+/** The waiter served everything made for this item. */
+export async function finishServed(itemId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const now = await currentCounts(itemId);
+  return writeCounts(itemId, now.done, now.done, actor, 'waiter:item_served');
+}
+
+/** The waiter hands over everything on the token. */
+export async function serveTokenItems(orderId: string, actor: AuthUser): Promise<FlowToken | null> {
+  const tokens = await serveTokens();
+  const token = tokens.find((row) => row.id === orderId);
+  if (!token) return null;
+  for (const item of token.items) {
+    if (item.servedQty >= item.doneQty) continue;
+    await writeCounts(item.id, item.doneQty, item.doneQty, actor, 'waiter:item_served');
+  }
+  const next = await tokensWhere(LIVE);
+  return next.find((row) => row.id === orderId) ?? null;
+}
+
+/**
+ * Bills a served token: takes the money and closes the bill.
+ * After this the token cannot take more items.
+ */
+export async function billToken(
   orderId: string,
   payment: { method: 'cash' | 'upi' | 'card'; amountPaise: number } | null,
   actor: AuthUser,
 ): Promise<Order> {
   const order = await getOrder(orderId);
   if (!order) throw new Error('Order not found.');
-  if (order.status === 'completed') throw new Error('This token is already served.');
+  if (order.status === 'completed') throw new Error('This bill is already closed.');
   if (order.status === 'cancelled') throw new Error('This order is cancelled.');
   if (payment && payment.amountPaise > 0) {
     await recordPayment(orderId, { method: payment.method, amountPaise: payment.amountPaise }, actor);
   }
   const fresh = await getOrder(orderId);
   if (fresh && fresh.payment_status === 'pending' && fresh.total_paise > 0) {
-    throw new Error('Collect the payment first, then serve.');
+    throw new Error('Collect the payment first, then close the bill.');
   }
   const closed = await closeOrder(orderId, actor);
-  await run('UPDATE orders SET served_at = ? WHERE id = ?', [nowIso(), orderId]);
   await logAudit({
     businessId: order.business_id,
     actor,
-    action: 'order.serve',
+    action: 'order.bill',
     entityType: 'order',
     entityId: orderId,
-    details: { token: order.token_no },
+    details: { token: order.token_no, total: order.total_paise },
   });
   return closed;
 }
