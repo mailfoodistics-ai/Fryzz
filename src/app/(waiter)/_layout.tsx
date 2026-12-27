@@ -1,10 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
-import * as Haptics from 'expo-haptics';
 import { Redirect, Tabs } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, View } from 'react-native';
 import { LiveSync } from '@/components/LiveSync';
 import { readyTokens } from '@/data/kitchenFlow';
 import { homeForRole } from '@/lib/roles';
@@ -25,24 +22,6 @@ export default function WaiterLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
   const ready = useQuery({ queryKey: ['readyTokens'], queryFn: readyTokens, refetchInterval: 4000 });
-  const insets = useSafeAreaInsets();
-  const [banner, setBanner] = useState<string | null>(null);
-  const seen = useRef<string[] | null>(null);
-
-  // The kitchen just finished a token. Tell the waiter at once, even when the
-  // Live screen is not open, with a short vibration and a message.
-  useEffect(() => {
-    if (!ready.data) return;
-    const before = seen.current;
-    seen.current = ready.data.map((token) => token.id);
-    if (!before) return;
-    const fresh = ready.data.filter((token) => !before.includes(token.id));
-    if (!fresh.length) return;
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-    setBanner(`Token ${fresh.map((token) => token.tokenNo).join(', ')} is ready to serve`);
-    const timer = setTimeout(() => setBanner(null), 7000);
-    return () => clearTimeout(timer);
-  }, [ready.data]);
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'waiter') return <Redirect href={homeForRole(user.role) as never} />;
@@ -52,28 +31,6 @@ export default function WaiterLayout() {
   return (
     <View style={{ flex: 1 }}>
       <LiveSync />
-      {banner ? (
-        <View
-          style={{
-            position: 'absolute',
-            left: 12,
-            right: 12,
-            top: insets.top + 6,
-            zIndex: 50,
-            backgroundColor: colors.darkBg,
-            borderRadius: 14,
-            paddingVertical: 10,
-            paddingHorizontal: 14,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-            elevation: 8,
-          }}
-        >
-          <Ionicons name="notifications" size={18} color={colors.brand} />
-          <Text style={{ fontFamily: font.semibold, fontSize: 13, color: '#F7F4EC', flex: 1 }}>{banner}</Text>
-        </View>
-      ) : null}
       <Tabs
         screenOptions={{
           headerShown: false,

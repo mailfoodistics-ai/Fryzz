@@ -45,6 +45,12 @@ if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MAN"; then
   echo "   added the install-apk permission to the build manifest"
 fi
 
+# Android 13 and newer ask the user before an app may show a notification.
+if ! grep -q "POST_NOTIFICATIONS" "$MAN"; then
+  sed -i 's/android.permission.REQUEST_INSTALL_PACKAGES/android.permission.REQUEST_INSTALL_PACKAGES"\/>\n  <uses-permission android:name="android.permission.POST_NOTIFICATIONS/' "$MAN"
+  echo "   added the notification permission to the build manifest"
+fi
+
 VERSION=$(cd "$ROOT" && node -p "require('./app.json').expo.version")
 VCODE=$(cd "$ROOT" && node -p "require('./app.json').expo.android.versionCode")
 echo "2/5 Using version $VERSION (code $VCODE) — unchanged by this script"

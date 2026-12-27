@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
+import { NotificationsBridge } from '@/components/NotificationsBridge';
 import { initDatabase } from '@/db/client';
 import { getBusiness } from '@/data/settings';
 import { isDemoMode } from '@/data/demo';
@@ -109,6 +110,9 @@ export default function RootLayout() {
             <Stack.Screen name="(waiter)" options={{ gestureEnabled: false }} />
             <Stack.Screen name="(kitchen)" options={{ gestureEnabled: false }} />
           </Stack>
+          {/* One place for order alerts: a banner while the app is open, a
+              system notification while it is not. */}
+          <NotificationsBridge />
         </ThemeContext.Provider>
       </QueryClientProvider>
       </GestureHandlerRootView>
