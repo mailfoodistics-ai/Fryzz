@@ -81,6 +81,8 @@ async function tokensWhere(statuses: string[]): Promise<FlowToken[]> {
 
 /** One token with its item counts, for the waiter token page. */
 export async function tokenById(orderId: string): Promise<FlowToken | null> {
+  const cloud = await tokensFromCloud().catch(() => null);
+  if (cloud) return cloud.find((t) => t.id === orderId) ?? null;
   const tokens = await loadTokens('o.id = ?', [orderId]);
   return tokens[0] ?? null;
 }
@@ -151,6 +153,8 @@ const LIVE = ['open', 'preparing', 'ready'];
 
 /** Every open token. The waiter adds items and the kitchen makes them. */
 export async function liveTokens(): Promise<FlowToken[]> {
+  const cloud = await tokensFromCloud().catch(() => null);
+  if (cloud) return cloud;
   return tokensWhere(LIVE);
 }
 
@@ -159,8 +163,8 @@ export async function liveTokens(): Promise<FlowToken[]> {
 export async function kitchenBoard(): Promise<FlowToken[]> {
   // Try the cloud first. The kitchen then shows new orders even when the
   // local sync is broken or slow.
-  const cloud = await kitchenBoardFromCloud().catch(() => null);
-  if (cloud) return cloud;
+  const cloud = await tokensFromCloud().catch(() => null);
+  if (cloud) return cloud.filter((token) => token.makeQty > 0);
   const tokens = await tokensWhere(LIVE);
   return tokens.filter((token) => token.makeQty > 0);
 }
@@ -171,7 +175,7 @@ export async function kitchenBoard(): Promise<FlowToken[]> {
  * This is the first slice of the move away from SQLite. The kitchen no longer
  * waits for the sync to copy rows into the phone.
  */
-async function kitchenBoardFromCloud(): Promise<FlowToken[] | null> {
+async function tokensFromCloud(): Promise<FlowToken[] | null> {
   if (!isSupabaseConfigured()) return null;
   const businessId = await getSetting<string | null>('supabase_business_id', null);
   if (!businessId) return null;
@@ -249,20 +253,20 @@ async function kitchenBoardFromCloud(): Promise<FlowToken[] | null> {
       allDone: totalQty > 0 && doneQty >= totalQty,
       allServed: totalQty > 0 && servedQty >= totalQty,
     };
-    if (token.makeQty > 0) result.push(token);
+    result.push(token);
   }
   return result.sort((a, b) => a.tokenNo - b.tokenNo);
 }
 
 /** Tokens where everything is made. The waiter serves these. */
 export async function serveTokens(): Promise<FlowToken[]> {
-  const tokens = await tokensWhere(LIVE);
+  const tokens = await liveTokens();
   return tokens.filter((token) => token.allDone && token.serveQty > 0);
 }
 
 /** Tokens where everything is served. The waiter bills these. */
 export async function billTokens(): Promise<FlowToken[]> {
-  const tokens = await tokensWhere(LIVE);
+  const tokens = await liveTokens();
   return tokens.filter((token) => token.allServed);
 }
 
