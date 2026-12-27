@@ -1,3 +1,4 @@
+import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
@@ -5,6 +6,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { Button, Card, Field, Header, Screen, Txt } from '@/components/ui';
 import { FadeIn } from '@/components/motion';
 import { authenticateByEmail, normalizeEmail, saveSession, validateAccount } from '@/data/auth';
+import { applyConfirmLink, type ConfirmResult } from '@/data/emailConfirm';
 import { getBusiness } from '@/data/settings';
 import { homeForRole } from '@/lib/roles';
 import { isSupabaseConfigured } from '@/lib/supabase';
@@ -21,12 +23,32 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [hasBusiness, setHasBusiness] = useState<boolean | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmResult | null>(null);
   const cloud = isSupabaseConfigured();
 
   useEffect(() => {
     getBusiness()
       .then((business) => setHasBusiness(!!business))
       .catch(() => setHasBusiness(false));
+  }, []);
+
+  // The confirmation email opens this page with the answer in the link. Show it
+  // here, so the person does not need another screen.
+  useEffect(() => {
+    let alive = true;
+    const read = (url: string | null) => {
+      applyConfirmLink(url)
+        .then((result) => {
+          if (alive && result) setConfirm(result);
+        })
+        .catch(() => undefined);
+    };
+    void Linking.getInitialURL().then(read).catch(() => undefined);
+    const subscription = Linking.addEventListener('url', (event) => read(event.url));
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
   }, []);
 
   const signIn = useCallback(async () => {
@@ -49,6 +71,23 @@ export default function LoginScreen() {
   return (
     <Screen scroll padded>
       <Header title="Sign in" subtitle="Use the email and password for your cart account." onBack={() => router.replace('/welcome')} fullBleed={false} />
+
+      {confirm ? (
+        <FadeIn>
+          <Card
+            style={{
+              marginTop: spacing.md,
+              borderColor: confirm.ok ? colors.success : colors.error,
+              borderWidth: 1,
+            }}
+          >
+            <Txt variant="small" tone={confirm.ok ? 'success' : 'error'}>
+              {confirm.ok ? '✓ ' : '✕ '}
+              {confirm.text}
+            </Txt>
+          </Card>
+        </FadeIn>
+      ) : null}
 
       <FadeIn>
         <View style={{ paddingTop: spacing.md, paddingBottom: spacing.lg }}>

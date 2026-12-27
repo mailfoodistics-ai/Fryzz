@@ -73,11 +73,17 @@ const noopStorage = {
 export async function cloudSignUpAccount(
   email: string,
   password: string,
+  /** The app page that the confirmation email opens. */
+  emailRedirectTo?: string,
 ): Promise<{ existing: boolean; needsVerification: boolean }> {
   const temp = createClient(supabaseUrl || 'https://not-configured.supabase.co', supabaseAnonKey || 'not-configured', {
     auth: { storage: noopStorage, persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  const { data, error } = await temp.auth.signUp({ email, password });
+  const { data, error } = await temp.auth.signUp({
+    email,
+    password,
+    options: emailRedirectTo ? { emailRedirectTo } : undefined,
+  });
   if (error) {
     if (/already registered|already exists|user already/i.test(error.message)) {
       return { existing: true, needsVerification: false };

@@ -114,7 +114,10 @@ export async function createUser(input: {
   let warning: string | null = null;
 
   if (input.signUpCloud && isSupabaseConfigured()) {
-    const cloud = await cloudSignUpAccount(email, input.password);
+    // The confirmation email comes back to the login page of the app, so the
+    // person sees "Email confirmed" right there.
+    const { emailConfirmUrl } = await import('./emailConfirm');
+    const cloud = await cloudSignUpAccount(email, input.password, emailConfirmUrl());
     notice = cloud.existing
       ? `Supabase already had an account for ${email}. The person must sign in with the password they used before.`
       : cloud.needsVerification
