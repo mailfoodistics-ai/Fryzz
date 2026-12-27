@@ -148,7 +148,7 @@ export default function MoreScreen() {
       items: [
         { title: 'Employees', subtitle: 'Staff, salary and attendance', icon: 'people-outline', path: '/employees', permission: PERMISSIONS.EMPLOYEES_MANAGE },
         { title: 'Customers', subtitle: 'Repeat customers and spend', icon: 'person-outline', path: '/customers', permission: PERMISSIONS.CUSTOMERS_VIEW },
-        { title: 'Managers', subtitle: 'Add or delete manager logins', icon: 'key-outline', path: '/staff', adminOnly: true },
+        { title: 'Staff', subtitle: 'Managers, waiters and kitchen logins', icon: 'key-outline', path: '/staff', adminOnly: true },
       ],
     },
     {

@@ -6,6 +6,7 @@ import { Button, Card, Field, Header, Screen, Txt } from '@/components/ui';
 import { FadeIn } from '@/components/motion';
 import { authenticateByEmail, normalizeEmail, saveSession, validateAccount } from '@/data/auth';
 import { getBusiness } from '@/data/settings';
+import { homeForRole } from '@/lib/roles';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -37,7 +38,7 @@ export default function LoginScreen() {
       const user = await authenticateByEmail(normalizeEmail(email), password);
       await saveSession(user);
       setUser(user);
-      router.replace('/(app)/home');
+      router.replace(homeForRole(user.role) as never);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sign in failed.');
     } finally {

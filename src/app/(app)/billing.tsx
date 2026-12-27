@@ -236,7 +236,7 @@ export default function BillingScreen() {
                 {business.data?.cart_name ?? business.data?.name ?? 'FRYZ'}
               </Text>
             </View>
-            <IconButton icon="receipt-outline" label="Open live orders" onPress={() => router.push('/orders')} size={46} />
+            <IconButton icon="receipt-outline" label="Open live orders" onPress={() => router.push((user?.role === 'waiter' ? '/tokens' : '/orders') as never)} size={46} />
           </View>
           <ProductBrowser
             onAdd={onAdd}
@@ -474,7 +474,7 @@ export default function BillingScreen() {
                 icon="print-outline"
                 onPress={() => setReceipt({ orderId: created.id, template: 'token', autoPrint: printer.data?.autoPrintToken ?? false })}
               />
-              <Button title="View order" variant="outline" icon="open-outline" onPress={() => { setSuccessOpen(false); router.push(`/(app)/order/${created.id}`); }} />
+              <Button title="View order" variant="outline" icon="open-outline" onPress={() => { setSuccessOpen(false); router.push((user?.role === 'waiter' ? '/tokens' : `/(app)/order/${created.id}`) as never); }} />
               <Button title="New bill" variant="ghost" onPress={() => setSuccessOpen(false)} />
             </View>
           </View>

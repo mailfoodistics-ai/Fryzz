@@ -2,7 +2,8 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { all, first, nowIso, run } from '@/db/client';
 import { hashPin, randomSalt, uuid } from '@/lib/ids';
-import { ADMIN_PERMISSIONS, MANAGER_PERMISSIONS } from '@/lib/permissions';
+import { ADMIN_PERMISSIONS, KITCHEN_PERMISSIONS, MANAGER_PERMISSIONS, WAITER_PERMISSIONS } from '@/lib/permissions';
+import type { StaffRole } from '@/lib/roles';
 import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { getBusiness, getSetting, requireBusiness, setSetting } from './settings';
 
@@ -12,7 +13,7 @@ export type UserRow = {
   name: string;
   email: string | null;
   phone: string | null;
-  role: 'admin' | 'manager';
+  role: StaffRole;
   pin_hash: string;
   pin_salt: string;
   active: number;
@@ -25,7 +26,7 @@ export type AuthUser = {
   id: string;
   name: string;
   email: string | null;
-  role: 'admin' | 'manager';
+  role: StaffRole;
   businessId: string;
   permissions: string[];
 };
@@ -88,7 +89,7 @@ export async function createUser(input: {
   name: string;
   email: string;
   password: string;
-  role: 'admin' | 'manager';
+  role: StaffRole;
   phone?: string | null;
   signUpCloud?: boolean;
 }): Promise<CreateUserResult> {
@@ -124,9 +125,9 @@ export async function createUser(input: {
     [uuid(), input.businessId, input.role, now],
   );
 
-  // Put the new manager into the cloud backup at once, so their phone can log
-  // in before the daily 5 AM sync. Best effort: the daily sync covers a failure.
-  if (input.role === 'manager' && input.signUpCloud) {
+  // Put the new staff account into the cloud backup at once, so their phone can
+  // log in without waiting for the next sync. Best effort: sync covers a failure.
+  if (input.signUpCloud) {
     void pushCloudSnapshotSoon();
   }
 
@@ -209,9 +210,12 @@ async function adoptCloudAccount(input: {
   const now = nowIso();
   const existing = await findUserByEmail(input.email);
   if (existing) {
+    // A waiter or kitchen row that came down in the cart data keeps its role.
+    // The cloud member row only knows owner and member.
+    const keepRole = existing.role === 'waiter' || existing.role === 'kitchen';
     await run('UPDATE users SET business_id = ?, role = ?, pin_hash = ?, pin_salt = ?, active = 1, updated_at = ? WHERE id = ?', [
       business.id,
-      input.role,
+      keepRole ? existing.role : input.role,
       hash,
       salt,
       now,
@@ -298,8 +302,10 @@ export async function authenticateByEmail(emailInput: string, password: string):
   return finishSignIn(adopted);
 }
 
-export async function effectivePermissions(userId: string, role: 'admin' | 'manager'): Promise<string[]> {
+export async function effectivePermissions(userId: string, role: StaffRole): Promise<string[]> {
   if (role === 'admin') return ADMIN_PERMISSIONS;
+  if (role === 'waiter') return WAITER_PERMISSIONS;
+  if (role === 'kitchen') return KITCHEN_PERMISSIONS;
   const overrides = await all<{ permission_key: string; allowed: number }>(
     'SELECT permission_key, allowed FROM permissions WHERE user_id = ?',
     [userId],
@@ -409,7 +415,10 @@ export async function restoreSession(): Promise<AuthUser | null> {
       }
       if (cloudEmail) {
         const membership = await cloudMembershipForAccount();
-        if (membership && membership.role !== user.role) {
+        // The cloud says owner or member. A waiter or kitchen phone keeps its
+        // own role; the owner set it here, not in the cloud member table.
+        const keepRole = user.role === 'waiter' || user.role === 'kitchen';
+        if (membership && !keepRole && membership.role !== user.role) {
           await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [membership.role, nowIso(), user.id]);
           user.role = membership.role;
         }

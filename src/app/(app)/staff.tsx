@@ -7,6 +7,7 @@ import { Badge, Button, Card, EmptyState, Field, Header, Screen, SectionTitle, S
 import { FadeIn } from '@/components/motion';
 import { changePassword, createUser, deleteUser, listUsers, type PublicUser } from '@/data/auth';
 import { getBusiness } from '@/data/settings';
+import { roleLabel, STAFF_ROLES, type StaffRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
@@ -24,6 +25,7 @@ export default function StaffScreen() {
   const [addOpen, setAddOpen] = useState(false);
   const [passwordFor, setPasswordFor] = useState<PublicUser | null>(null);
   const [name, setName] = useState('');
+  const [role, setRole] = useState<StaffRole>('manager');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +35,7 @@ export default function StaffScreen() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const remove = (user: PublicUser) => {
-    Alert.alert('Delete manager', `Delete ${user.name}? Their login is removed from this device and from the cloud workspace. This cannot be undone.`, [
+    Alert.alert('Delete staff', `Delete ${user.name}? Their login is removed from this device and from the cloud workspace. This cannot be undone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -49,7 +51,7 @@ export default function StaffScreen() {
             setWarning(result.warning);
             await queryClient.invalidateQueries({ queryKey: ['users'] });
           } catch (e) {
-            setError(e instanceof Error ? e.message : 'Could not delete the manager.');
+            setError(e instanceof Error ? e.message : 'Could not delete the staff login.');
           } finally {
             setDeletingId(null);
           }
@@ -72,7 +74,7 @@ export default function StaffScreen() {
         name: name.trim(),
         email,
         password,
-        role: 'manager',
+        role,
         signUpCloud: true,
       });
       setName('');
@@ -83,7 +85,7 @@ export default function StaffScreen() {
       setWarning(result.warning);
       await queryClient.invalidateQueries({ queryKey: ['users'] });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not add the manager.');
+      setError(e instanceof Error ? e.message : 'Could not add the staff login.');
     } finally {
       setBusy(false);
     }
@@ -106,15 +108,16 @@ export default function StaffScreen() {
 
   return (
     <Screen padded scroll>
-      <Header title="Managers" subtitle="Add manager logins with email and password" onBack={() => router.back()} />
+      <Header title="Staff" subtitle="Add manager, waiter and kitchen logins" onBack={() => router.back()} />
 
       {isAdmin ? (
         <View style={{ marginBottom: spacing.md }}>
           <Button
-            title="Add manager"
+            title="Add staff login"
             icon="add"
             onPress={() => {
               setName('');
+              setRole('manager');
               setEmail('');
               setPassword('');
               setError(null);
@@ -146,7 +149,7 @@ export default function StaffScreen() {
         </Card>
       ) : null}
       {!users.isLoading && !(users.data ?? []).filter((user) => isAdmin || user.role !== 'admin').length ? (
-        <EmptyState icon="people-outline" title="No managers yet" message="Add a manager to let them bill, take UPI and track stock." />
+        <EmptyState icon="people-outline" title="No staff yet" message="Add a manager for the full dashboard, a waiter for orders and serving, or a kitchen login for the item list." />
       ) : null}
       <View style={{ gap: spacing.sm }}>
         {(users.data ?? [])
@@ -161,9 +164,11 @@ export default function StaffScreen() {
                 <View style={{ flex: 1 }}>
                   <Txt variant="bodyStrong">{user.name}</Txt>
                   <Txt variant="small" tone="muted">{user.email ?? 'No email'}</Txt>
-                  <Txt variant="small" tone="muted">{user.role === 'admin' ? 'Owner · full access' : 'Manager'}</Txt>
+                  <Txt variant="small" tone="muted">
+                    {user.role === 'admin' ? 'Owner · full access' : roleLabel(user.role)}
+                  </Txt>
                 </View>
-                <Badge label={user.role === 'admin' ? 'Owner' : 'Manager'} tone={user.role === 'admin' ? 'brand' : 'neutral'} size="sm" />
+                <Badge label={roleLabel(user.role)} tone={user.role === 'admin' ? 'brand' : 'neutral'} size="sm" />
               </View>
               {isAdmin ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.lg, marginTop: spacing.sm }}>
@@ -192,12 +197,41 @@ export default function StaffScreen() {
 
       {!isAdmin ? (
         <Txt variant="small" tone="muted" style={{ marginTop: spacing.md }}>
-          Only the owner can add managers or change passwords.
+          Only the owner can add staff or change passwords.
         </Txt>
       ) : null}
 
-      <Sheet visible={addOpen} onClose={() => setAddOpen(false)} title="Add manager" footer={<Button title="Add manager" onPress={() => void save()} loading={busy} />}>
+      <Sheet visible={addOpen} onClose={() => setAddOpen(false)} title="Add staff login" footer={<Button title="Add staff login" onPress={() => void save()} loading={busy} />}>
         <Field label="Name" value={name} onChangeText={setName} placeholder="Staff name" />
+        <Txt variant="smallStrong" style={{ marginBottom: spacing.xs }}>Role</Txt>
+        <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
+          {STAFF_ROLES.map((option) => {
+            const active = role === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => setRole(option.value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={{
+                  flex: 1,
+                  paddingVertical: spacing.sm,
+                  paddingHorizontal: spacing.xs,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: active ? colors.text : colors.border,
+                  backgroundColor: active ? colors.bgSecondary : colors.card,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontFamily: font.semibold, fontSize: 12, color: colors.text }}>{option.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Txt variant="small" tone="muted" style={{ marginBottom: spacing.md }}>
+          {STAFF_ROLES.find((option) => option.value === role)?.hint}. The login opens only that dashboard.
+        </Txt>
         <Field
           label="Email"
           value={email}
@@ -221,7 +255,7 @@ export default function StaffScreen() {
         />
         {error ? <Txt variant="small" tone="error">{error}</Txt> : null}
         <Txt variant="small" tone="muted">
-          The app also creates a Supabase account and sends a Gmail verification link. The manager must verify the email before the first cloud sign-in.
+          The app also creates a Supabase account and sends a verification email. The person must open that link before the first sign-in on their phone.
         </Txt>
       </Sheet>
 

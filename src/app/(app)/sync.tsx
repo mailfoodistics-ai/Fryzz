@@ -162,7 +162,7 @@ export default function SyncScreen() {
         ) : null}
         {sync.deferred ? (
           <Txt variant="small" tone="warning" style={{ marginTop: 4 }}>
-            Waiting for open orders to finish. The full snapshot stays local until then.
+The data changed during the upload. The next round sends the new data.
           </Txt>
         ) : null}
         <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md }}>
@@ -201,10 +201,10 @@ export default function SyncScreen() {
           The first sync links the cloud workspace by itself. It creates one for the owner when none exists.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
-          Auto sync runs once a day at 5 AM. It sends this phone's data up, then it brings the other phone's data down, so the owner and the manager see the same menu, the same sales and the same reports. Every five minutes the app also reads a backup that another phone put up after the last sync. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
+Auto sync runs all day. The owner and manager phones sync every 12 seconds, and the waiter and kitchen phones every 6 seconds. Each round sends this phone's new data up and brings the other phones' data down. Each round is skipped when nothing changed, so it stays light. Offline, the phone keeps working and sends the data when the connection comes back. Auto and manual sync never run together. If you tap Sync now during a sync, it waits and then runs once more.
         </Txt>
         <Txt variant="small" tone="muted" style={{ marginTop: 4 }}>
-          Sales stay on SQLite for rush-hour speed. A complete snapshot uploads only after every order is finished. When Supabase confirms it, those uploaded queue rows are removed from SQLite.
+Sales stay on SQLite for rush-hour speed. The phone uploads a complete snapshot after each change, so the kitchen sees a new order in seconds. When Supabase confirms it, those uploaded queue rows are removed from SQLite.
         </Txt>
       </Card>
 

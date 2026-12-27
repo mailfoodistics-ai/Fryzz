@@ -558,4 +558,21 @@ ALTER TABLE menu_items ADD COLUMN compare_at_price_paise INTEGER;
 ALTER TABLE users ADD COLUMN email TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email);
 `,
+  // v8 - waiter and kitchen flow. One row per order item says if the kitchen
+  // finished it. Orders carry served_at when the waiter hands the token over.
+  `
+CREATE TABLE IF NOT EXISTS kitchen_item_status (
+  id TEXT PRIMARY KEY NOT NULL,
+  business_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  order_item_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  sync_status TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE INDEX IF NOT EXISTS ix_item_status_order ON kitchen_item_status(order_id);
+CREATE INDEX IF NOT EXISTS ix_item_status_item ON kitchen_item_status(order_item_id);
+ALTER TABLE orders ADD COLUMN served_at TEXT;
+`,
 ];

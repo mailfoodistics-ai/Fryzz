@@ -106,6 +106,8 @@ export default function RootLayout() {
             <Stack.Screen name="onboarding" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="login" options={{ animation: 'slide_from_right' }} />
             <Stack.Screen name="(app)" options={{ gestureEnabled: false }} />
+            <Stack.Screen name="(waiter)" options={{ gestureEnabled: false }} />
+            <Stack.Screen name="(kitchen)" options={{ gestureEnabled: false }} />
           </Stack>
         </ThemeContext.Provider>
       </QueryClientProvider>

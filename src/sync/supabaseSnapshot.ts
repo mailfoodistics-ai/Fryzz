@@ -10,7 +10,7 @@ type SnapshotTable = { table_name: string; rows: Record<string, unknown>[] };
 
 const OMIT_TABLES = new Set(['sync_queue']);
 const OMIT_COLUMNS = new Set(['sync_status', 'last_sync_at']);
-const CHUNK_SIZE = 40;
+export const CHUNK_SIZE = 40;
 
 /**
  * Saved settings that belong to one phone only. A backup must never carry the
@@ -218,6 +218,7 @@ const SHARED_GROUPS = [
   ['employees', 'attendance', 'salary_records', 'expense_categories', 'expenses'],
   ['purchases', 'purchase_items', 'inventory_movements'],
   ['orders', 'order_items', 'payments', 'order_events', 'order_item_additions', 'invoices'],
+  ['kitchen_item_status'],
 ] as const;
 const SHARED_TABLES = SHARED_GROUPS.flat() as unknown as string[];
 const SHARED_FILTER = SHARED_TABLES.map((name) => `'${name}'`).join(', ');
@@ -318,6 +319,16 @@ async function applySharedRow(
   if (table === 'business_settings') {
     const key = String(row.key ?? '');
     if (!key || PHONE_ONLY_SETTINGS.includes(key)) return false;
+  }
+  // A waiter can add items to a token while offline. The order itself carries
+  // updated_at, but order_items does not, so keep the local lines until the
+  // order is uploaded.
+  if (table === 'order_items') {
+    const localItem = await first<{ order_id: string }>('SELECT order_id FROM order_items WHERE id = ?', [String(row.id ?? '')]);
+    if (localItem) {
+      const parent = await first<{ sync_status: string }>('SELECT sync_status FROM orders WHERE id = ?', [localItem.order_id]);
+      if (parent?.sync_status === 'pending') return false;
+    }
   }
 
   // An older cloud backup can leave out a column that this phone requires, for
@@ -427,8 +438,7 @@ async function latestCloudRuns(
 
 /**
  * True when another phone uploaded a backup that this phone has not read yet.
- * The 5 AM sync uses this after its upload, because the other phones upload in
- * the same minute and one round can miss them.
+ * The live sync uses this to decide when a pull is needed.
  */
 export async function hasNewerCloudBackup(): Promise<boolean> {
   const { workspaceId } = await resolveCloudWorkspace();
@@ -455,7 +465,19 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
     return { tables: 0, rows: 0 };
   }
 
-  const tables = await downloadSharedTables(due.map((run) => run.runId));
+  // Newest last. Tables without updated_at (order_items) take the last write,
+  // so a fresh copy must never lose to an older one from another phone.
+  const applyRuns = [...due].reverse();
+  const runIdOf = new Map(applyRuns.map((run) => [run.runId, run]));
+  const tablesPerRun = await Promise.all(applyRuns.map((run) => downloadSharedTables([run.runId])));
+  const tables: Record<string, Record<string, unknown>[]> = {};
+  for (const runTables of tablesPerRun) {
+    for (const [name, rows] of Object.entries(runTables)) {
+      if (!tables[name]) tables[name] = [];
+      tables[name].push(...rows);
+    }
+  }
+  if (!runIdOf.size) return { tables: 0, rows: 0 };
   let rows = 0;
   await transaction(async () => {
     // Shop details and GST first, then the menu, so items always find their shop.
@@ -477,17 +499,6 @@ export async function pullSharedData(): Promise<{ tables: number; rows: number }
   return { tables: Object.keys(tables).length, rows };
 }
 
-/** True when today's 5 AM copy has not come down yet. */
-export async function sharedPullDue(): Promise<boolean> {
-  const last = await getSetting<string | null>('last_shared_pull_at', null);
-  const now = new Date();
-  const fiveAm = new Date(now);
-  fiveAm.setHours(5, 0, 0, 0);
-  if (now < fiveAm) return false;
-  if (!last) return true;
-  return new Date(last) < fiveAm;
-}
-
 export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remaining: number; unchanged?: boolean }> {
   if (!isSupabaseConfigured()) throw new SnapshotSetupError('Add the Supabase project URL and anon key to the app environment first.');
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
@@ -497,16 +508,10 @@ export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remain
   const sessionEmail = sessionData.session.user.email ?? null;
   const cloudBusinessId = await ensureCloudWorkspace(sessionEmail);
 
-  // Only this phone's own open orders pause the upload. An open order on the
-  // other phone must never block this phone.
+  // A waiter phone keeps tokens open all day. The snapshot must still go up, so
+  // the kitchen and the owner see each new order within seconds. The digest
+  // check below keeps an unchanged phone from uploading again.
   const deviceId = await getDeviceId();
-  const openOrders = await first<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled') AND device_id = ?`,
-    [deviceId],
-  );
-  if ((openOrders?.count ?? 0) > 0) {
-    throw new SnapshotDeferredError(`Cloud sync is paused while ${openOrders?.count} order${openOrders?.count === 1 ? ' is' : 's are'} still open.`);
-  }
 
   const snapshotDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
   const snapshot = await collectSnapshot();
@@ -556,9 +561,9 @@ export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remain
       });
       if (error) throw error;
       pushed += rows.length;
-      // Small pause between chunks. Big uploads stay steady and reliable on a
-      // weak shop connection instead of timing out.
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Small pause between chunks. Big uploads stay steady on a weak shop
+      // connection, and a live order still reaches the kitchen fast.
+      await new Promise((resolve) => setTimeout(resolve, 40));
     }
   }
 
@@ -575,14 +580,6 @@ export async function uploadSupabaseSnapshot(): Promise<{ pushed: number; remain
 }
 
 async function assertSnapshotStable(expectedDigest: string): Promise<void> {
-  const deviceId = await getDeviceId();
-  const active = await first<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM orders WHERE status NOT IN ('completed', 'cancelled') AND device_id = ?`,
-    [deviceId],
-  );
-  if ((active?.count ?? 0) > 0) {
-    throw new SnapshotDeferredError('A new order started during upload. The snapshot will retry after it is finished.');
-  }
   const latest = await collectSnapshot();
   if (latest.digest !== expectedDigest) {
     throw new SnapshotDeferredError('Local data changed during upload. The snapshot will retry after changes settle.');

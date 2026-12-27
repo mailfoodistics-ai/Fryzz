@@ -116,8 +116,8 @@ export async function pushPending(): Promise<PushResult> {
 
 /**
  * Brings down every backup that this phone has not read yet. A phone that
- * uploads a minute after this one is read on the next round, so both phones
- * end the 5 AM sync with the same sales, stock and reports.
+ * uploads a moment after this one is read on the next round, so every phone
+ * ends with the same sales, stock and reports.
  */
 export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
   for (let round = 0; round < maxRounds; round += 1) {
