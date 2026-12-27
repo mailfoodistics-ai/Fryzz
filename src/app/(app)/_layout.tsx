@@ -5,7 +5,7 @@ import { Pressable, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LiveSync } from '@/components/LiveSync';
 import { Pop } from '@/components/motion';
-import { useUpdateCheck } from '@/data/useUpdateCheck';
+import { UpdateBanner } from '@/components/UpdateBanner';
 import { homeForRole, isStaffOnly } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/theme/ThemeContext';
@@ -62,43 +62,6 @@ const HIDDEN_ROUTES = [
 const ALL_ROUTES = [...TABS.map((tab) => tab.name), ...HIDDEN_ROUTES];
 
 
-/**
- * Asks the update link for a new release every two minutes. When a newer build
- * exists, a small bar shows at the top. Nothing downloads until the user taps
- * the bar. Home uses the same check, so both stay in step.
- */
-function UpdateBanner() {
-  const { colors } = useTheme();
-  const router = useRouter();
-  const insets = useSafeAreaInsets();
-  const updateCheck = useUpdateCheck();
-  const version = updateCheck.data?.hasUpdate ? updateCheck.data.latest.version : null;
-
-  if (!version) return null;
-  return (
-    <Pressable
-      onPress={() => router.push('/updates')}
-      accessibilityRole="button"
-      style={{
-        backgroundColor: colors.darkBg,
-        // Keep the text below the status bar.
-        paddingTop: insets.top + 10,
-        paddingBottom: 10,
-        paddingHorizontal: spacing.lg,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-      }}
-    >
-      <Ionicons name="cloud-download-outline" size={16} color={colors.brand} />
-      <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#F7F4EC' }}>
-        Version {version} is ready. Tap to update.
-      </Text>
-    </Pressable>
-  );
-}
-
 export default function AppLayout() {
   const user = useAuth((state) => state.user);
   const { width } = useWindowDimensions();
@@ -108,7 +71,7 @@ export default function AppLayout() {
 
   return (
     <View style={{ flex: 1 }}>
-      <UpdateBanner />
+      <UpdateBanner href="/updates" />
       {width >= 820 ? <TabletLayout /> : <PhoneLayout />}
     </View>
   );

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Redirect, Tabs } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { LiveSync } from '@/components/LiveSync';
+import { UpdateBanner } from '@/components/UpdateBanner';
 import { kitchenBoard } from '@/data/kitchenFlow';
 import { homeForRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
@@ -29,6 +30,7 @@ export default function KitchenLayout() {
 
   return (
     <View style={{ flex: 1 }}>
+      <UpdateBanner href="/(kitchen)/updates" />
       <LiveSync />
       <Tabs
         screenOptions={{
@@ -79,6 +81,7 @@ export default function KitchenLayout() {
             }}
           />
         ))}
+        <Tabs.Screen name="updates" options={{ href: null }} />
       </Tabs>
     </View>
   );

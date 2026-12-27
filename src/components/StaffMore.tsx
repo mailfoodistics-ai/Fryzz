@@ -13,7 +13,17 @@ import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
 
 /** The small More screen for the waiter and kitchen phones. */
-export function StaffMore({ title, hint, historyHref }: { title: string; hint: string; historyHref: string }) {
+export function StaffMore({
+  title,
+  hint,
+  historyHref,
+  updatesHref,
+}: {
+  title: string;
+  hint: string;
+  historyHref: string;
+  updatesHref: string;
+}) {
   const { colors } = useTheme();
   const router = useRouter();
   const user = useAuth((state) => state.user);
@@ -52,6 +62,12 @@ export function StaffMore({ title, hint, historyHref }: { title: string; hint: s
           title="History"
           subtitle="Closed bills and reprint"
           onPress={() => router.push(historyHref as never)}
+        />
+        <ListRow
+          icon="cloud-download-outline"
+          title="App updates"
+          subtitle="Install a new version of FRYZ"
+          onPress={() => router.push(updatesHref as never)}
         />
       </Card>
 

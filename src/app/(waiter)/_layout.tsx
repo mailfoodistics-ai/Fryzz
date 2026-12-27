@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Redirect, Tabs } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { LiveSync } from '@/components/LiveSync';
+import { UpdateBanner } from '@/components/UpdateBanner';
 import { billTokens, liveTokens } from '@/data/kitchenFlow';
 import { homeForRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
@@ -17,7 +18,7 @@ const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName 
 ];
 
 /** The other waiter pages sit behind the quick action buttons, not the bar. */
-const HIDDEN = ['new', 'serve', 'bill', 'history', 'token'];
+const HIDDEN = ['new', 'serve', 'bill', 'history', 'token', 'updates'];
 
 export default function WaiterLayout() {
   const { colors } = useTheme();
@@ -32,6 +33,7 @@ export default function WaiterLayout() {
 
   return (
     <View style={{ flex: 1 }}>
+      <UpdateBanner href="/(waiter)/updates" />
       <LiveSync />
       <Tabs
         screenOptions={{
