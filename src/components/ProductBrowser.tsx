@@ -253,7 +253,9 @@ export function ProductBrowser({
                     overflow: 'hidden',
                     opacity: outOfStock ? 0.55 : pressed ? 0.8 : 1,
                     height: 156,
-                    justifyContent: 'space-between',
+                    // The name and the two prices stay together at the top. No
+                    // empty space grows between them.
+                    justifyContent: 'flex-start',
                     elevation: 1,
                     shadowColor: '#1A1C1A',
                     shadowOpacity: 0.05,
@@ -280,14 +282,14 @@ export function ProductBrowser({
                         </View>
                       ) : null}
                     </View>
-                    <Text style={{ fontFamily: font.semibold, fontSize: 12.5, lineHeight: 16, minHeight: 32, color: colors.text, marginTop: 4 }} numberOfLines={2}>
+                    <Text style={{ fontFamily: font.semibold, fontSize: 12.5, lineHeight: 16, color: colors.text, marginTop: 3 }} numberOfLines={2}>
                       {item.name}
                     </Text>
                   </View>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4, minHeight: 24 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 3, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginTop: 2, minHeight: 24 }}>
+                    <View style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
                       {item.compare_at_price_paise && item.compare_at_price_paise > item.price_paise ? (
-                        <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary, textDecorationLine: 'line-through', fontVariant: ['tabular-nums'] }}>
+                        <Text style={{ fontFamily: font.regular, fontSize: 10, color: colors.textSecondary, textDecorationLine: 'line-through', fontVariant: ['tabular-nums'] }} numberOfLines={1}>
                           {formatPaise(item.compare_at_price_paise)}
                         </Text>
                       ) : null}

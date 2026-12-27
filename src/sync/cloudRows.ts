@@ -228,6 +228,13 @@ export async function hasPulledCloudRows(): Promise<boolean> {
   return !!(await getSetting<string | null>(PULLED_KEY, null));
 }
 
+/** Rows that the last pull put on this phone. The timer reads this. */
+let lastApplied = 0;
+
+export function lastPullApplied(): number {
+  return lastApplied;
+}
+
 /** One pull at a time. A realtime signal and the timer may ask together. */
 let pulling: Promise<number> | null = null;
 
@@ -290,6 +297,7 @@ async function pullCloudRowsOnce(): Promise<number> {
 
   await setSetting(HASH_KEY, hashes);
   if (newest) await setSetting(PULLED_KEY, newest);
+  lastApplied = applied;
   return applied;
 }
 

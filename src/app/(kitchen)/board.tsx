@@ -2,8 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
-import { Button, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
+import { Pressable, Text, View } from 'react-native';
+import { Button, Card, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
 import { addMade, finishItem, finishToken, kitchenBoard, kitchenDemand, type FlowToken } from '@/data/kitchenFlow';
 import { formatToken } from '@/lib/token';
 import { useAuth } from '@/state/auth';
@@ -84,46 +84,47 @@ export default function KitchenBoardScreen() {
       {error ? <Txt variant="small" tone="error" style={{ marginBottom: spacing.sm }}>{error}</Txt> : null}
 
       {(demand.data ?? []).length ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0, flexShrink: 0, marginBottom: spacing.sm }}
-          contentContainerStyle={{ gap: 6, paddingRight: spacing.sm }}
-        >
-          {(demand.data ?? []).map((row) => (
+        // One box holds every item name and its number. The names wrap inside
+        // the box, so the cook never has to swipe the row to the side.
+        <Card padded={false} style={{ padding: spacing.sm, marginBottom: spacing.sm }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(demand.data ?? []).map((row) => (
+              <View
+                key={row.name}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  paddingLeft: 8,
+                  paddingRight: 5,
+                  paddingVertical: 4,
+                  borderRadius: radius.pill,
+                  backgroundColor: colors.brand,
+                  maxWidth: '100%',
+                }}
+              >
+                <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#202321', flexShrink: 1 }} numberOfLines={1}>
+                  {row.name}
+                </Text>
+                <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#202321', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
+                  <Text style={{ fontFamily: font.bold, fontSize: 10, color: colors.brand }}>{row.qty}</Text>
+                </View>
+              </View>
+            ))}
             <View
-              key={row.name}
               style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
                 paddingHorizontal: 9,
-                height: 30,
+                paddingVertical: 4,
                 borderRadius: radius.pill,
-                backgroundColor: colors.brand,
+                backgroundColor: colors.bgSecondary,
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              <Text style={{ fontFamily: font.semibold, fontSize: 12, color: '#202321' }} numberOfLines={1}>
-                {row.name}
-              </Text>
-              <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#202321', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
-                <Text style={{ fontFamily: font.bold, fontSize: 10, color: colors.brand }}>{row.qty}</Text>
-              </View>
+              <Text style={{ fontFamily: font.bold, fontSize: 12, color: colors.text }}>{total} total</Text>
             </View>
-          ))}
-          <View
-            style={{
-              paddingHorizontal: 9,
-              height: 30,
-              borderRadius: radius.pill,
-              backgroundColor: colors.bgSecondary,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text style={{ fontFamily: font.bold, fontSize: 12, color: colors.text }}>{total} total</Text>
           </View>
-        </ScrollView>
+        </Card>
       ) : null}
 
       <View style={{ flexDirection: 'row', gap: 6, marginBottom: spacing.sm, alignItems: 'center' }}>
@@ -191,8 +192,13 @@ function TokenCard({
         borderColor: started ? colors.brand : colors.border,
         padding: spacing.sm,
         gap: 6,
+        // Every card keeps the same height, also when the token has one item
+        // only. The button stays at the bottom.
+        minHeight: 178,
+        justifyContent: 'space-between',
       }}
     >
+      <View style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
         <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary, flex: 1 }} numberOfLines={1}>
@@ -277,6 +283,7 @@ function TokenCard({
           </View>
         );
       })}
+      </View>
 
       <Button
         title="All done"

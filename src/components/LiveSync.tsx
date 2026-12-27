@@ -5,7 +5,7 @@ import { AppState } from 'react-native';
 import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
-import { cloudRowsAvailable } from '@/sync/cloudRows';
+import { cloudRowsAvailable, lastPullApplied } from '@/sync/cloudRows';
 import { onLiveChange } from '@/sync/livePing';
 import { pullChangesNow } from '@/sync/supabaseEngine';
 import { useAuth } from '@/state/auth';
@@ -39,15 +39,25 @@ export function LiveSync() {
       useSync.getState().setOnline(state.isConnected === true && state.isInternetReachable !== false);
     });
     void useSync.getState().sync();
-    const timer = setInterval(() => {
+    // A round that brought new rows runs again soon. A quiet round waits
+    // longer, so a still shop keeps the cloud calls low.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const every = liveSyncMs(role);
+    const tick = async () => {
       const state = useSync.getState();
-      if (state.online && !state.syncing) void state.sync();
-    }, liveSyncMs(role));
+      if (state.online && !state.syncing) await state.sync();
+      if (stopped) return;
+      const next = lastPullApplied() > 0 ? every : Math.min(every * 3, 5000);
+      timer = setTimeout(() => void tick(), next);
+    };
+    timer = setTimeout(() => void tick(), every);
     const appState = AppState.addEventListener('change', (next) => {
       if (next === 'active') void useSync.getState().sync();
     });
     return () => {
-      clearInterval(timer);
+      stopped = true;
+      if (timer) clearTimeout(timer);
       unsubscribe();
       appState.remove();
     };
