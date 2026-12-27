@@ -21,8 +21,8 @@ export default function WaiterBillScreen() {
   const { colors } = useTheme();
   const router = useRouter();
 
-  const toBill = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 1500 });
-  const recent = useQuery({ queryKey: ['waiterRecentBills'], queryFn: () => historyOrders({ limit: 15 }), refetchInterval: 15000 });
+  const toBill = useQuery({ queryKey: ['billTokens'], queryFn: billTokens });
+  const recent = useQuery({ queryKey: ['waiterRecentBills'], queryFn: () => historyOrders({ limit: 15 }) });
   const [billFor, setBillFor] = useState<string | null>(null);
 
   const tokens = toBill.data ?? [];

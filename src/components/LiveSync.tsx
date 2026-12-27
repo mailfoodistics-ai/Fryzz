@@ -5,7 +5,7 @@ import { AppState } from 'react-native';
 import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
-import { cloudRowsAvailable, lastPullApplied } from '@/sync/cloudRows';
+import { cloudRowsAvailable } from '@/sync/cloudRows';
 import { onLiveChange } from '@/sync/livePing';
 import { pullChangesNow } from '@/sync/supabaseEngine';
 import { useAuth } from '@/state/auth';
@@ -39,19 +39,21 @@ export function LiveSync() {
       useSync.getState().setOnline(state.isConnected === true && state.isInternetReachable !== false);
     });
     void useSync.getState().sync();
-    // A round that brought new rows runs again soon. A quiet round waits
-    // longer, so a still shop keeps the cloud calls low.
+    // No fast timer. Supabase Realtime brings every change by itself. This
+    // slow check only covers a phone that lost the realtime socket, and it
+    // runs only when the phone is online and the app is on the screen.
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const every = liveSyncMs(role);
-    const tick = async () => {
-      const state = useSync.getState();
-      if (state.online && !state.syncing) await state.sync();
+    const tick = () => {
       if (stopped) return;
-      const next = lastPullApplied() > 0 ? every : Math.min(every * 3, 5000);
-      timer = setTimeout(() => void tick(), next);
+      timer = setTimeout(tick, every);
+      const state = useSync.getState();
+      if (!state.online || state.syncing) return;
+      if (AppState.currentState !== 'active') return;
+      void state.sync();
     };
-    timer = setTimeout(() => void tick(), every);
+    timer = setTimeout(tick, every);
     const appState = AppState.addEventListener('change', (next) => {
       if (next === 'active') void useSync.getState().sync();
     });

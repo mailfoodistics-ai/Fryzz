@@ -16,8 +16,23 @@ import { getSetting, setSetting } from './settings';
 
 export const UPDATES_KEY = 'updates';
 
-/** Fixed release link. The app always reads the newest GitHub release here. */
-export const RELEASE_MANIFEST_URL = 'https://api.github.com/repos/mailfoodistics-ai/Fryzz/releases/latest';
+/**
+ * The release page feed. It is a plain file, not the GitHub API, so it has no
+ * hourly call limit. The API limit made the app show "GitHub is busy".
+ */
+export const RELEASE_FEED_URL = 'https://github.com/mailfoodistics-ai/Fryzz/releases.atom';
+
+/**
+ * The download link of the newest file stays the same on every release.
+ * scripts/release.sh always attaches the APK with this name.
+ */
+export const LATEST_APK_URL = 'https://github.com/mailfoodistics-ai/Fryzz/releases/latest/download/fryz.apk';
+
+/** Kept for older saved settings. */
+export const RELEASE_MANIFEST_URL = RELEASE_FEED_URL;
+
+/** The last good answer. The phone uses it when GitHub does not answer. */
+const LAST_RELEASE_KEY = 'update_last_release';
 
 export type UpdateSettings = {
   /** GitHub API link, e.g. https://api.github.com/repos/user/fryz/releases/latest */
@@ -115,33 +130,87 @@ export function parseRelease(raw: RawRelease): ReleaseInfo | null {
   };
 }
 
-export async function checkForUpdate(): Promise<UpdateCheck> {
-  const settings = await getUpdateSettings();
-  if (!settings.manifestUrl) throw new Error('Set the update link first.');
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/[pP]>|<\/[dD][iI][vV]>/g, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Reads the first release from the release page feed. */
+export function parseReleaseFeed(xml: string): ReleaseInfo | null {
+  const entry = xml.split('<entry>')[1];
+  if (!entry) return null;
+  const id = entry.match(/<id>([^<]*)<\/id>/)?.[1] ?? '';
+  const title = decodeEntities(entry.match(/<title>([^<]*)<\/title>/)?.[1] ?? '');
+  const updated = entry.match(/<updated>([^<]*)<\/updated>/)?.[1] ?? null;
+  const content = decodeEntities(entry.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1] ?? '');
+  const text = stripTags(content);
+  // The feed tag is "v1.0.39". The title is "FRYZ 1.0.39".
+  const version = (id.match(/\/v?(\d+(?:\.\d+)*)$/)?.[1] ?? title.match(/(\d+(?:\.\d+)+)/)?.[1] ?? '').trim();
+  if (!version) return null;
+  return {
+    version,
+    versionCode: versionCodeFromNotes(text),
+    apkUrl: LATEST_APK_URL,
+    notes: text.replace(/^versionCode\s*[:=]\s*\d+\s*/i, '').trim(),
+    releasedAt: updated,
+    sizeBytes: null,
+    mandatory: false,
+  };
+}
+
+async function readReleaseFeed(): Promise<ReleaseInfo> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
-  let raw: RawRelease;
+  const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(settings.manifestUrl, {
-      headers: { accept: 'application/vnd.github+json' },
+    const response = await fetch(RELEASE_FEED_URL, {
+      headers: { accept: 'application/atom+xml, application/xml' },
       signal: controller.signal,
     });
-    // 403 and 429 mean the address used its calls for this hour. Do not keep
-    // asking. The screens wait longer after this error.
-    if (response.status === 403 || response.status === 429) {
-      throw new Error('GitHub is busy. The app will try again later.');
-    }
-    if (!response.ok) throw new Error(`Update server answered ${response.status}.`);
-    raw = (await response.json()) as RawRelease;
+    if (!response.ok) throw new Error(`The update server answered ${response.status}.`);
+    const latest = parseReleaseFeed(await response.text());
+    if (!latest) throw new Error('The update page has no version yet.');
+    await setSetting(LAST_RELEASE_KEY, latest);
+    return latest;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new Error('The update server did not answer. Try again.');
     throw error;
   } finally {
     clearTimeout(timer);
   }
-  const latest = parseRelease(raw);
-  if (!latest) throw new Error('The update link has no APK file.');
+}
+
+/**
+ * Reads the newest version. When GitHub does not answer, the last good answer
+ * is used, so a phone on a weak signal can still install the update.
+ */
+export async function checkForUpdate(): Promise<UpdateCheck> {
   const current = currentVersion();
+  let latest: ReleaseInfo | null = null;
+  let problem: unknown = null;
+  try {
+    latest = await readReleaseFeed();
+  } catch (error) {
+    problem = error;
+  }
+  if (!latest) latest = await getSetting<ReleaseInfo | null>(LAST_RELEASE_KEY, null);
+  if (!latest) {
+    throw problem instanceof Error ? problem : new Error('Could not check for updates.');
+  }
   const hasUpdate =
     latest.versionCode > 0 && current.versionCode > 0
       ? latest.versionCode > current.versionCode

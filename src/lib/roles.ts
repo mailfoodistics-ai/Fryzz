@@ -31,10 +31,15 @@ export function isStaffOnly(role: StaffRole): boolean {
   return role === 'waiter' || role === 'kitchen';
 }
 
-/** The kitchen phone needs the live sync the most. */
+/**
+ * The safe check of the live sync, in ms.
+ *
+ * A realtime event brings a change at once. This slow check only covers a
+ * phone that lost the realtime socket.
+ */
 export function liveSyncMs(role: StaffRole | null | undefined): number {
-  if (role === 'waiter' || role === 'kitchen') return 1500;
+  if (role === 'waiter' || role === 'kitchen') return 30_000;
   // The owner reads finished data only, so a slower round keeps the cloud light.
-  if (role === 'admin') return 20000;
-  return 12000;
+  if (role === 'admin') return 120_000;
+  return 60_000;
 }

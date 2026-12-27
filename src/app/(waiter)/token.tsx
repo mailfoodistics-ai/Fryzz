@@ -61,7 +61,6 @@ export default function WaiterTokenScreen() {
     queryKey: ['token', id],
     queryFn: () => tokenById(id),
     enabled: !!id,
-    refetchInterval: 1500,
   });
   const order = useQuery({ queryKey: ['order', id], queryFn: () => getOrder(id), enabled: !!id });
   const lines = useQuery({ queryKey: ['order-items', id], queryFn: () => orderItems(id), enabled: !!id });

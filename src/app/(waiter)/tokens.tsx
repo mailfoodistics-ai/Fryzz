@@ -39,8 +39,8 @@ export default function WaiterLiveScreen() {
   const sync = useSync((state) => state.sync);
   const queryClient = useQueryClient();
 
-  const tokens = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 1500 });
-  const served = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 1500 });
+  const tokens = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens });
+  const served = useQuery({ queryKey: ['billTokens'], queryFn: billTokens });
 
   const [addFor, setAddFor] = useState<FlowToken | null>(null);
   const [busy, setBusy] = useState<string | null>(null);

@@ -24,7 +24,7 @@ export default function WaiterAddItemsScreen() {
   const sync = useSync((state) => state.sync);
   const queryClient = useQueryClient();
 
-  const served = useQuery({ queryKey: ['billTokens'], queryFn: billTokens, refetchInterval: 1500 });
+  const served = useQuery({ queryKey: ['billTokens'], queryFn: billTokens });
 
   const [addFor, setAddFor] = useState<FlowToken | null>(null);
   const [added, setAdded] = useState(0);

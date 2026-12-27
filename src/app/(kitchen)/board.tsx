@@ -33,8 +33,8 @@ export default function KitchenBoardScreen() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
 
-  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 1500 });
-  const demand = useQuery({ queryKey: ['kitchenDemand'], queryFn: kitchenDemand, refetchInterval: 1500 });
+  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard });
+  const demand = useQuery({ queryKey: ['kitchenDemand'], queryFn: kitchenDemand });
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });

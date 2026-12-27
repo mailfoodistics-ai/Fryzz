@@ -23,7 +23,7 @@ const HIDDEN = ['new', 'serve', 'bill', 'history', 'token', 'updates', 'printer'
 export default function WaiterLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
-  const live = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens, refetchInterval: 1500 });
+  const live = useQuery({ queryKey: ['liveTokens'], queryFn: liveTokens });
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'waiter') return <Redirect href={homeForRole(user.role) as never} />;

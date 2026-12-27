@@ -33,6 +33,7 @@ const PHONE_ONLY_SETTINGS = new Set([
   'device_id',
   'device_slot',
   'update_checked_at',
+  'update_last_release',
   'cloud_member_sync_result',
   'shared_pull_runs',
   'last_shared_pull_at',

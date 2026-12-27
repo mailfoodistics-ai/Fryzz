@@ -21,7 +21,7 @@ const TABS: { name: string; title: string; icon: IconName; activeIcon: IconName 
 export default function KitchenLayout() {
   const { colors } = useTheme();
   const user = useAuth((state) => state.user);
-  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard, refetchInterval: 1500 });
+  const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard });
 
   if (!user) return <Redirect href="/login" />;
   if (user.role !== 'kitchen') return <Redirect href={homeForRole(user.role) as never} />;
