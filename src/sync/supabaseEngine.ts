@@ -1,6 +1,6 @@
 import { all, first, nowIso, run } from '@/db/client';
 import { cloudRowsAvailable, isCloudRowsMissing, pullCloudRows, pushCloudRows } from './cloudRows';
-import { lastLivePullAt, requestLivePull } from './livePull';
+import { isRealtimeLive, lastLivePullAt, requestLivePull } from './livePull';
 import { getDeviceId } from '@/data/auth';
 import {
   hasNewerCloudBackup,
@@ -134,8 +134,21 @@ export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
 }
 
 /** The wait between two uploads of this phone's own work, in ms. */
-const PUSH_EVERY_MS = 400;
+const PUSH_EVERY_MS = 150;
 let lastPushAt = 0;
+
+/**
+ * Sends this phone's new rows alone, with no download.
+ *
+ * The waiter and the kitchen use this path, so a tap goes up in a moment even
+ * while a download or a safety sync runs. Returns null when the shared table is
+ * not ready, so the caller can use the older sync.
+ */
+export async function pushLocalNow(tables?: string[]): Promise<number | null> {
+  if (!(await cloudRowsAvailable())) return null;
+  lastPushAt = Date.now();
+  return pushCloudRows(tables);
+}
 
 /**
  * Reads the new cloud rows only. Supabase Realtime calls this the moment
@@ -161,9 +174,10 @@ export async function syncAll(): Promise<PushResult> {
       // new phone takes the same path, so an older local copy cannot push over
       // newer data from another phone.
       //
-      // A live download that just ran already brought the new rows, so this
-      // round skips the download and stays light.
-      if (Date.now() - lastLivePullAt() > 2000) await pullCloudRows();
+      // While the live channel is open, the changes arrive by themselves. This
+      // round then skips the download and stays light; the download runs only
+      // as a rare backup.
+      if (!isRealtimeLive() || Date.now() - lastLivePullAt() > 15_000) await pullCloudRows();
       // The upload of this phone's own work is slower. Run it less often, so
       // the rounds stay short and the food screens stay fresh.
       let pushed = 0;

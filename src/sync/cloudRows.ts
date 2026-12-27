@@ -154,11 +154,18 @@ function rowIdOf(table: string, row: Record<string, unknown>): string {
 
 type LocalRow = { table: string; rowId: string; row: Record<string, unknown> };
 
-/** Every local row that the phones must share, without phone-only settings. */
-async function collectLocalRows(): Promise<LocalRow[]> {
-  const tables = await all<{ name: string }>(
+/**
+ * Every local row that the phones must share, without phone-only settings.
+ *
+ * Give the changed table names and it reads only those tables. A tap then
+ * costs a few rows, not the whole phone.
+ */
+async function collectLocalRows(only?: string[]): Promise<LocalRow[]> {
+  const allTables = await all<{ name: string }>(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
   );
+  const wanted = only && only.length ? new Set(only) : null;
+  const tables = wanted ? allTables.filter((table) => wanted.has(table.name)) : allTables;
   const rows: LocalRow[] = [];
   for (const { name } of tables) {
     if (LOCAL_ONLY.has(name)) continue;
@@ -183,14 +190,15 @@ async function collectLocalRows(): Promise<LocalRow[]> {
  * It shares the cloud lock with the downloads, so an upload never writes the
  * row marks while a download is reading them.
  */
-export function pushCloudRows(): Promise<number> {
+export function pushCloudRows(tables?: string[]): Promise<number> {
   // The sync writes are not local changes, so they must not ask for a sync.
-  return withoutWriteSignal(() => withCloudLock(pushCloudRowsOnce));
+  return withoutWriteSignal(() => withCloudLock(() => pushCloudRowsOnce(tables)));
 }
 
-async function pushCloudRowsOnce(): Promise<number> {
+async function pushCloudRowsOnce(only?: string[]): Promise<number> {
   const businessId = await workspaceId();
-  const local = await collectLocalRows();
+  const wanted = only && only.length ? new Set(only) : null;
+  const local = await collectLocalRows(only ? [...only] : undefined);
   const hashes = await getSetting<Hashes>(HASH_KEY, {});
   const next: Hashes = { ...hashes };
   const present = new Set<string>();
@@ -216,6 +224,8 @@ async function pushCloudRowsOnce(): Promise<number> {
     if (present.has(key)) continue;
     const split = key.indexOf('|');
     if (split < 0) continue;
+    // Only the named tables this round. The slow safety sync checks the rest.
+    if (wanted && !wanted.has(key.slice(0, split))) continue;
     batch.push({
       business_id: businessId,
       table_name: key.slice(0, split),
@@ -363,13 +373,14 @@ async function pullCloudRowsOnce(): Promise<number> {
   if (!business) return 0;
 
   const since = await getSetting<string | null>(PULLED_KEY, null);
-  const hashes = await getSetting<Hashes>(HASH_KEY, {});
-  const orderIds = new Set<string>();
   let applied = 0;
   let newest = since;
   let from = 0;
 
   for (;;) {
+    // The read of one page runs before the lock, so a live change on another
+    // phone never waits for the whole download. Only the small write of one
+    // page takes the lock.
     let query = supabase
       .from('cloud_rows')
       .select('table_name,row_id,data,deleted,updated_at')
@@ -385,39 +396,49 @@ async function pullCloudRowsOnce(): Promise<number> {
     if (!page.length) break;
 
     const touched = new Set<string>();
-    await transaction(async () => {
-      for (const row of page) {
-        const key = `${row.table_name}|${row.row_id}`;
-        const orderId = orderIdOf(row);
-        if (orderId) touched.add(orderId);
-        if (row.deleted) {
-          if (await deleteLocalRow(row.table_name, row.row_id)) applied += 1;
-          delete hashes[key];
-          continue;
-        }
-        if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) {
-          continue;
-        }
-        const hash = hashOf(row.table_name, row.data);
-        // The same values are already here. A repeated event must not write again.
-        if (hashes[key] === hash) continue;
-        // A row that came down is not a local change, so its hash is kept.
-        hashes[key] = hash;
-        if (await applySharedRow(row.table_name, row.data, business.id)) applied += 1;
-      }
-    });
+    const done = await withoutWriteSignal(() =>
+      withCloudLock(async () => {
+        // Read the marks inside the lock. A live download may have written new
+        // marks since this page was read, and the same row must not write twice.
+        const hashes = await getSetting<Hashes>(HASH_KEY, {});
+        let wrote = 0;
+        await transaction(async () => {
+          for (const row of page) {
+            const key = `${row.table_name}|${row.row_id}`;
+            const orderId = orderIdOf(row);
+            if (orderId) touched.add(orderId);
+            if (row.deleted) {
+              if (await deleteLocalRow(row.table_name, row.row_id)) wrote += 1;
+              delete hashes[key];
+              continue;
+            }
+            if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) {
+              continue;
+            }
+            const hash = hashOf(row.table_name, row.data);
+            // The same values are already here. A repeated event must not write again.
+            if (hashes[key] === hash) continue;
+            // A row that came down is not a local change, so its hash is kept.
+            hashes[key] = hash;
+            if (await applySharedRow(row.table_name, row.data, business.id)) wrote += 1;
+          }
+        });
+        const last = page[page.length - 1]?.updated_at;
+        const mark = last && (!newest || last > newest) ? last : newest;
+        await setSetting(HASH_KEY, hashes);
+        if (mark) await setSetting(PULLED_KEY, mark);
+        if (mark && (!newest || mark > newest)) newest = mark;
+        return wrote;
+      }),
+    );
+    applied += done;
     // New rows are on the phone now. Let the screens read them at once,
     // before the upload of this phone's own work starts.
-    if (applied > 0) pingLiveChange([...touched]);
-    for (const orderId of touched) orderIds.add(orderId);
-    const last = page[page.length - 1]?.updated_at;
-    if (last && (!newest || last > newest)) newest = last;
+    if (done > 0) pingLiveChange([...touched]);
     if (page.length < PAGE) break;
     from += PAGE;
   }
 
-  await setSetting(HASH_KEY, hashes);
-  if (newest) await setSetting(PULLED_KEY, newest);
   lastApplied = applied;
   return applied;
 }

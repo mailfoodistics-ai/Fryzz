@@ -7,7 +7,7 @@ import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
 import { cloudRowsAvailable, type CloudKey } from '@/sync/cloudRows';
-import { requestLivePull, requestPushSoon, stopLivePull } from '@/sync/livePull';
+import { requestLivePull, requestPushSoon, setRealtimeLive, stopLivePull } from '@/sync/livePull';
 import { onLiveChange } from '@/sync/livePing';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
@@ -84,8 +84,9 @@ export function LiveSync() {
   );
 
   // A tap on this phone writes a local row. Send it at once, so the other
-  // phones see it in about a second and not on the slow safety timer.
-  useEffect(() => onLocalWrite(() => requestPushSoon()), []);
+  // phones see it in about a second and not on the slow safety timer. The
+  // write names its table, so the upload reads that table only.
+  useEffect(() => onLocalWrite((tables) => requestPushSoon(tables)), []);
 
   useEffect(() => {
     void useSync.getState().refresh();
@@ -206,6 +207,7 @@ export function LiveSync() {
           if (status === 'SUBSCRIBED') {
             attempt = 0;
             setRealtime('live');
+            setRealtimeLive(true);
             // The socket was down for a time. Read the rows that came in then.
             if (hadConnection) requestLivePull({ full: true });
             hadConnection = true;
@@ -213,6 +215,7 @@ export function LiveSync() {
           }
           if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
             setRealtime('retry');
+            setRealtimeLive(false);
             console.warn('Realtime is down:', status, error?.message ?? '');
             channel?.unsubscribe();
             channel = null;
@@ -228,6 +231,7 @@ export function LiveSync() {
       active = false;
       if (retry) clearTimeout(retry);
       stopLivePull();
+      setRealtimeLive(false);
       setRealtime('off');
       channel?.unsubscribe();
     };

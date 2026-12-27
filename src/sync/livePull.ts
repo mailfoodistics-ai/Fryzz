@@ -18,10 +18,10 @@
 import { fetchCloudRowsByKeys, pullCloudRows, type CloudKey } from './cloudRows';
 
 /** The wait after the first signal. Joins a burst of writes. */
-export const LIVE_BUNDLE_MS = 150;
+export const LIVE_BUNDLE_MS = 60;
 
 /** The least time between the start of two downloads. */
-export const LIVE_MIN_GAP_MS = 1000;
+export const LIVE_MIN_GAP_MS = 200;
 
 export type LiveChange = {
   keys?: CloudKey[];
@@ -120,9 +120,21 @@ async function runOnce(): Promise<void> {
 }
 
 /** The wait after a local write before the phone sends it. */
-export const PUSH_BUNDLE_MS = 250;
+export const PUSH_BUNDLE_MS = 50;
 
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPushTables = new Set<string>();
+
+/** True while the realtime channel is open. The safety sync checks it. */
+let realtimeLive = false;
+
+export function setRealtimeLive(live: boolean): void {
+  realtimeLive = live;
+}
+
+export function isRealtimeLive(): boolean {
+  return realtimeLive;
+}
 
 /**
  * Asks for an upload soon after a tap on this phone.
@@ -130,7 +142,8 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
  * Many taps in a row join into one upload. Without this, the phone waited for
  * the slow safety sync, so the kitchen saw the order up to 30 s late.
  */
-export function requestPushSoon(): void {
+export function requestPushSoon(tables?: string[]): void {
+  for (const table of tables ?? []) pendingPushTables.add(table);
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
     pushTimer = null;
@@ -138,15 +151,36 @@ export function requestPushSoon(): void {
   }, PUSH_BUNDLE_MS);
 }
 
+/**
+ * Sends this phone's new rows now, without a download first.
+ *
+ * The order work must reach the kitchen at once. This path only uploads, so a
+ * slow download or a running safety sync never holds it back.
+ */
 async function pushNow(): Promise<void> {
+  const tables = [...pendingPushTables];
+  pendingPushTables = new Set();
   try {
     // Loaded here, so this file and the sync state do not import each other.
     const { useSync } = await import('@/state/sync');
-    const state = useSync.getState();
-    if (!state.online) return;
-    await state.sync();
+    if (!useSync.getState().online) return;
+    const { pushLocalNow } = await import('./supabaseEngine');
+    const pushed = await pushLocalNow(tables.length ? tables : undefined);
+    if (pushed === null) {
+      // The shared table is not ready. Use the older sync instead.
+      await useSync.getState().sync();
+      return;
+    }
+    void useSync.getState().refresh();
   } catch (error) {
     console.warn('Fast upload failed:', error instanceof Error ? error.message : error);
+    // The table may be missing or the network may be down. Try the full sync.
+    try {
+      const { useSync } = await import('@/state/sync');
+      await useSync.getState().sync();
+    } catch {
+      // The safety sync reads the same error again.
+    }
   }
 }
 
@@ -160,4 +194,5 @@ export function stopLivePull(): void {
   pendingFull = false;
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = null;
+  pendingPushTables = new Set();
 }
