@@ -7,7 +7,6 @@ import {
   currentVersion,
   downloadAndInstallUpdate,
   formatBytes,
-  prepareUpdateDownload,
   RELEASE_MANIFEST_URL,
 } from '@/data/appUpdates';
 import { useTheme } from '@/theme/ThemeContext';
@@ -28,6 +27,7 @@ export default function UpdatesScreen() {
   const [result, setResult] = useState<Awaited<ReturnType<typeof checkForUpdate>> | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [received, setReceived] = useState<{ bytes: number; total: number }>({ bytes: 0, total: 0 });
 
   const check = async () => {
     setChecking(true);
@@ -36,7 +36,6 @@ export default function UpdatesScreen() {
     try {
       const next = await checkForUpdate();
       setResult(next);
-      if (next.hasUpdate) void prepareUpdateDownload(next.latest.apkUrl);
       setMessage(next.hasUpdate ? `Version ${next.latest.version} is ready.` : 'You have the newest version.');
     } catch (e) {
       setResult(null);
@@ -51,10 +50,14 @@ export default function UpdatesScreen() {
     if (!result || downloading) return;
     setDownloading(true);
     setProgress(0);
+    setReceived({ bytes: 0, total: 0 });
     setError(null);
     setMessage('Downloading the new version…');
     try {
-      await downloadAndInstallUpdate(result.latest.apkUrl, (next) => setProgress(next.percent));
+      await downloadAndInstallUpdate(result.latest.apkUrl, (next) => {
+        setProgress(next.percent);
+        setReceived({ bytes: next.bytes, total: next.total });
+      });
       setMessage('Download done. Android now asks you to install. Tap Install.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not download the update.');
@@ -95,7 +98,11 @@ export default function UpdatesScreen() {
                       <View style={{ height: 8, width: `${progress}%`, backgroundColor: colors.brand }} />
                     </View>
                     <Txt variant="small" tone="muted" style={{ marginTop: 6 }}>
-                      {progress > 0 ? `Downloading… ${progress}%` : 'Starting the download…'}
+                      {progress > 0
+                        ? `Downloading… ${progress}%`
+                        : received.bytes > 0
+                          ? `Downloading… ${formatBytes(received.bytes)}${received.total > 0 ? ` of ${formatBytes(received.total)}` : ''}`
+                          : 'Starting the download…'}
                     </Txt>
                   </View>
                 ) : null}

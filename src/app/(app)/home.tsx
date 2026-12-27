@@ -8,7 +8,7 @@ import { FadeIn } from '@/components/motion';
 import { Badge, Card, Screen, SectionTitle, Txt } from '@/components/ui';
 import { activeOrders } from '@/data/orders';
 import { getBusiness, getGstSettings } from '@/data/settings';
-import { downloadAndInstallUpdate, formatBytes, prepareUpdateDownload } from '@/data/appUpdates';
+import { downloadAndInstallUpdate, formatBytes } from '@/data/appUpdates';
 import { useUpdateCheck } from '@/data/useUpdateCheck';
 import { istDate, istTime, prettyDate } from '@/lib/dates';
 import { formatPaise } from '@/lib/money';
@@ -50,13 +50,6 @@ export default function HomeScreen() {
   useEffect(() => {
     if (latestRelease) setUpdateDismissed(false);
   }, [latestRelease]);
-
-  // Find the direct download link as soon as an update is known, so the file
-  // starts at once when the user taps Update now.
-  useEffect(() => {
-    const url = updateCheck.data?.latest.apkUrl;
-    if (url && updateCheck.data?.hasUpdate) void prepareUpdateDownload(url);
-  }, [updateCheck.data?.hasUpdate, updateCheck.data?.latest.apkUrl]);
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['activeOrders'] });

@@ -158,38 +158,25 @@ export async function downloadUpdate(apkUrl: string): Promise<void> {
 export type DownloadProgress = { bytes: number; total: number; percent: number };
 
 /**
- * The GitHub download link answers with a redirect to a file server. Following
- * that redirect first makes the download itself start at once. The answer is
- * kept in memory, so a second try starts with no wait.
+ * The APK file name carries the release link, so a file of an older release is
+ * never installed by mistake.
  */
-const directLinks = new Map<string, string>();
-
-export async function prepareUpdateDownload(apkUrl: string): Promise<string> {
-  const cached = directLinks.get(apkUrl);
-  if (cached) return cached;
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8_000);
-    try {
-      const response = await fetch(apkUrl, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
-      const finalUrl = response.url;
-      if (response.ok && finalUrl && /^https:\/\//i.test(finalUrl)) {
-        directLinks.set(apkUrl, finalUrl);
-        return finalUrl;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    // The redirect lookup failed. Use the original link.
-  }
-  return apkUrl;
+function updateFileName(apkUrl: string): string {
+  const tail = apkUrl.split('/').pop() ?? '';
+  const clean = tail.replace(/[^a-z0-9._-]/gi, '').slice(-40);
+  let hash = 0;
+  for (let i = 0; i < apkUrl.length; i += 1) hash = (hash * 31 + apkUrl.charCodeAt(i)) | 0;
+  return `fryz-update-${Math.abs(hash).toString(36)}-${clean || 'app.apk'}`;
 }
 
 /**
  * Downloads the new APK inside the app, then opens the Android installer.
  * The user stays in FRYZ while the file downloads. Android asks for the
  * install permission the first time, and local data stays.
+ *
+ * The download starts at once. The app does not ask the link for its redirect
+ * first, because that wait made the start slow. The download library follows
+ * the redirect itself.
  */
 export async function downloadAndInstallUpdate(
   apkUrl: string,
@@ -198,27 +185,45 @@ export async function downloadAndInstallUpdate(
   if (!/^https:\/\//i.test(apkUrl)) throw new Error('The update link must start with https://');
   if (Platform.OS !== 'android') throw new Error('In-app updates work on Android only.');
 
-  const target = `${FileSystem.cacheDirectory}fryz-update.apk`;
-  // Clear the old file and find the direct link at the same time, so the
-  // download starts without an extra wait.
-  const [, url] = await Promise.all([
-    FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined),
-    prepareUpdateDownload(apkUrl),
-  ]);
+  const target = `${FileSystem.cacheDirectory}${updateFileName(apkUrl)}`;
+  // A finished file from a past tap needs no new download.
+  const kept = await FileSystem.getInfoAsync(target).catch(() => null);
+  const keptUsable = kept?.exists === true && (kept.size ?? 0) > 100_000;
 
-  const download = FileSystem.createDownloadResumable(url, target, {}, (data) => {
+  if (!keptUsable) {
+    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
+  }
+
+  // The screen must show the first state before the big file starts.
+  onProgress?.({ bytes: 0, total: 0, percent: 0 });
+
+  // The file arrives in many small parts. One screen update every 300 ms keeps
+  // the phone free for the download itself.
+  let lastShown = Date.now();
+  const reportProgress = (data: { totalBytesExpectedToWrite: number; totalBytesWritten: number }) => {
     const total = data.totalBytesExpectedToWrite || 0;
     const bytes = data.totalBytesWritten || 0;
-    onProgress?.({ bytes, total, percent: total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0 });
-  });
+    const percent = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : 0;
+    const now = Date.now();
+    if (percent >= 100 || now - lastShown >= 300) {
+      lastShown = now;
+      onProgress?.({ bytes, total, percent });
+    }
+  };
 
-  const result = await download.downloadAsync();
-  if (!result?.uri) throw new Error('The download did not finish. Check your internet and try again.');
+  const download = keptUsable
+    ? null
+    : FileSystem.createDownloadResumable(apkUrl, target, { headers: { accept: '*/*' } }, reportProgress);
 
-  const info = await FileSystem.getInfoAsync(result.uri);
-  if (!info.exists || (info.size ?? 0) < 100_000) throw new Error('The downloaded file is not a valid app file.');
+  const result = keptUsable ? null : await download?.downloadAsync();
+  const uri = result?.uri ?? target;
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists || (info.size ?? 0) < 100_000) {
+    await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => undefined);
+    throw new Error('The download did not finish. Check your internet and try again.');
+  }
 
-  const contentUri = await FileSystem.getContentUriAsync(result.uri);
+  const contentUri = await FileSystem.getContentUriAsync(uri);
   try {
     await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
       data: contentUri,
@@ -228,6 +233,21 @@ export async function downloadAndInstallUpdate(
   } catch {
     // No installer app answered. Let the user open the file by hand.
     await Linking.openURL(apkUrl);
+  }
+}
+
+/** Removes kept APK files, for example after a failed install. */
+export async function clearUpdateFile(): Promise<void> {
+  try {
+    const folder = FileSystem.cacheDirectory ?? '';
+    const names = await FileSystem.readDirectoryAsync(folder);
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith('fryz-update-') && name.toLowerCase().endsWith('.apk'))
+        .map((name) => FileSystem.deleteAsync(`${folder}${name}`, { idempotent: true }).catch(() => undefined)),
+    );
+  } catch {
+    // No cache folder: nothing to clear.
   }
 }
 
