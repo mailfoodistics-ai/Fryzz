@@ -48,7 +48,7 @@ export default function KitchenBoardScreen() {
       if (!useSync.getState().online) return;
       void useSync.getState().sync();
       requestLivePull({ full: true });
-    }, 4000);
+    }, 2000);
     return () => clearInterval(timer);
   }, []);
 
