@@ -154,11 +154,14 @@ export async function getSetting<T>(key: string, fallback: T): Promise<T> {
 }
 
 export async function setSetting(key: string, value: unknown): Promise<void> {
-  const business = await requireBusiness();
+  // A new phone has no shop row yet, and the login must still save the session
+  // and the chosen cloud workspace. Such early settings use an empty shop id
+  // and are read back by key alone.
+  const business = await getBusiness();
   await run(
     `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES (?,?,?,?)
      ON CONFLICT(business_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-    [business.id, key, JSON.stringify(value), nowIso()],
+    [business?.id ?? '', key, JSON.stringify(value), nowIso()],
   );
 }
 

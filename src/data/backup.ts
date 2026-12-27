@@ -103,6 +103,11 @@ export async function restoreBackup(json: string): Promise<{ tables: number; row
     restoredRows = rows;
   });
 
+  // The restore replaced business_settings. Keep the one-time clear marked as
+  // done, so the next app open cannot clear the data we just restored.
+  const { markDataResetDone } = await import('@/db/reset');
+  await markDataResetDone();
+
   return { tables: BACKUP_TABLES.length, rows: restoredRows };
 }
 

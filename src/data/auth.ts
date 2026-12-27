@@ -297,7 +297,12 @@ export async function authenticateByEmail(emailInput: string, password: string):
     );
   }
 
-  await setSetting('supabase_business_id', membership.businessId);
+  // A new phone has no shop row yet. Saving this link must never block login.
+  try {
+    await setSetting('supabase_business_id', membership.businessId);
+  } catch (error) {
+    console.warn('Cloud workspace link not saved yet:', error instanceof Error ? error.message : error);
+  }
 
   // Empty phone: pull the newest cloud backup before the account is added.
   let restoreProblem: string | null = null;

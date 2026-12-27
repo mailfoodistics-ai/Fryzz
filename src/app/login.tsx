@@ -102,7 +102,7 @@ export default function LoginScreen() {
 
           {hasBusiness === false ? (
             <Txt variant="small" tone="muted" style={{ marginTop: spacing.sm }}>
-              This phone has no cart yet. Sign in and your cart will download from the cloud.
+New phone? Sign in. Your cart downloads from the cloud after the sign-in.
             </Txt>
           ) : null}
 

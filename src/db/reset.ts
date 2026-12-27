@@ -27,6 +27,20 @@ export async function localDataWasReset(): Promise<boolean> {
   return !!(await getSetting<string | null>(RESET_FLAG, null));
 }
 
+/**
+ * Marks the one-time clear as done, even when the phone has no shop row yet.
+ * A cloud or file restore replaces business_settings, so it calls this again;
+ * otherwise the next app open would clear the restored cart.
+ */
+export async function markDataResetDone(): Promise<void> {
+  const now = nowIso();
+  await run(
+    `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES ('', ?, ?, ?)
+     ON CONFLICT(business_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    [RESET_FLAG, JSON.stringify(now), now],
+  );
+}
+
 /** Clears every table that holds shop data. Runs once, on this phone. */
 export async function resetLocalDataOnce(): Promise<boolean> {
   if (await localDataWasReset()) return false;
@@ -36,12 +50,7 @@ export async function resetLocalDataOnce(): Promise<boolean> {
   // stopped at the start screen with "Business not configured".
   const business = await getBusiness();
   if (!business) {
-    const now = nowIso();
-    await run(
-      `INSERT INTO business_settings (business_id, key, value, updated_at) VALUES ('', ?, ?, ?)
-       ON CONFLICT(business_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      [RESET_FLAG, JSON.stringify(now), now],
-    );
+    await markDataResetDone();
     return false;
   }
 
