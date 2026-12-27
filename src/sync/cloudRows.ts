@@ -50,6 +50,27 @@ const PAGE = 500;
 type Hashes = Record<string, string>;
 type CloudRow = { table_name: string; row_id: string; data: Record<string, unknown>; deleted: boolean; updated_at: string };
 
+/** One cloud row, named by its table and key. */
+export type CloudKey = { table: string; rowId: string };
+
+/**
+ * One download at a time.
+ *
+ * The live download of a few rows and the full sync must never run together.
+ * They share this lock, so each one waits for the other to end.
+ */
+let cloudLock: Promise<unknown> = Promise.resolve();
+
+function withCloudLock<T>(work: () => Promise<T>): Promise<T> {
+  const runNext = () => work();
+  const next = cloudLock.then(runNext, runNext);
+  cloudLock = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 class CloudRowsMissing extends Error {
   constructor(message: string) {
     super(message);
@@ -157,10 +178,14 @@ async function collectLocalRows(): Promise<LocalRow[]> {
   return rows;
 }
 
-/** Sends only the rows that changed on this phone since the last send. */
+/**
+ * Sends only the rows that changed on this phone since the last send.
+ * It shares the cloud lock with the downloads, so an upload never writes the
+ * row marks while a download is reading them.
+ */
 export function pushCloudRows(): Promise<number> {
   // The sync writes are not local changes, so they must not ask for a sync.
-  return withoutWriteSignal(pushCloudRowsOnce);
+  return withoutWriteSignal(() => withCloudLock(pushCloudRowsOnce));
 }
 
 async function pushCloudRowsOnce(): Promise<number> {
@@ -247,10 +272,88 @@ let pulling: Promise<number> | null = null;
 export function pullCloudRows(): Promise<number> {
   if (pulling) return pulling;
   // A row that comes down is not a local change, so it must not ask for a push.
-  pulling = withoutWriteSignal(pullCloudRowsOnce).finally(() => {
+  pulling = withoutWriteSignal(() => withCloudLock(pullCloudRowsOnce)).finally(() => {
     pulling = null;
   });
   return pulling;
+}
+
+/**
+ * Reads only the named cloud rows. Realtime sends the row that changed, so the
+ * phone fetches that row and nothing else. This is the fast live path; the
+ * full pull above stays as the safety check.
+ */
+export async function fetchCloudRowsByKeys(keys: CloudKey[], knownOrders?: string[]): Promise<number> {
+  const wanted = new Map<string, Set<string>>();
+  for (const key of keys) {
+    const set = wanted.get(key.table) ?? new Set<string>();
+    set.add(key.rowId);
+    wanted.set(key.table, set);
+  }
+  if (!wanted.size) return 0;
+
+  const businessId = await workspaceId();
+  const business = await first<{ id: string }>('SELECT id FROM businesses ORDER BY created_at LIMIT 1');
+  if (!business) return 0;
+
+  const rows: CloudRow[] = [];
+  for (const [table, ids] of wanted) {
+    const list = [...ids].slice(0, 100);
+    const { data, error } = await supabase
+      .from('cloud_rows')
+      .select('table_name,row_id,data,deleted,updated_at')
+      .eq('business_id', businessId)
+      .eq('table_name', table)
+      .in('row_id', list);
+    if (error) throw new CloudRowsMissing(error.message);
+    rows.push(...((data ?? []) as CloudRow[]));
+  }
+  const result = await withoutWriteSignal(() => withCloudLock(() => applyCloudRows(rows, business.id, knownOrders)));
+  if (result.applied > 0) pingLiveChange(result.orderIds);
+  lastApplied = result.applied;
+  return result.applied;
+}
+
+/** The order that a cloud row belongs to, when the row names one. */
+function orderIdOf(row: CloudRow): string | null {
+  const data = row.data ?? {};
+  const id = data.order_id ?? (row.table_name === 'orders' ? (data.id ?? row.row_id) : null);
+  return id ? String(id) : null;
+}
+
+/**
+ * Writes the given cloud rows on this phone.
+ * A row that this phone already holds with the same values is skipped, so a
+ * repeated event never writes twice and never doubles an order.
+ */
+async function applyCloudRows(
+  rows: CloudRow[],
+  businessId: string,
+  knownOrders?: string[],
+): Promise<{ applied: number; orderIds: string[] }> {
+  const hashes = await getSetting<Hashes>(HASH_KEY, {});
+  const orderIds = new Set<string>(knownOrders ?? []);
+  let applied = 0;
+  await transaction(async () => {
+    for (const row of rows) {
+      const key = `${row.table_name}|${row.row_id}`;
+      const orderId = orderIdOf(row);
+      if (orderId) orderIds.add(orderId);
+      if (row.deleted) {
+        if (await deleteLocalRow(row.table_name, row.row_id)) applied += 1;
+        delete hashes[key];
+        continue;
+      }
+      if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) continue;
+      const hash = hashOf(row.table_name, row.data);
+      // The same values are already here. Skip the write.
+      if (hashes[key] === hash) continue;
+      hashes[key] = hash;
+      if (await applySharedRow(row.table_name, row.data, businessId)) applied += 1;
+    }
+  });
+  await setSetting(HASH_KEY, hashes);
+  return { applied, orderIds: [...orderIds] };
 }
 
 /** Reads the cloud rows this phone has not seen yet, oldest first. */
@@ -261,6 +364,7 @@ async function pullCloudRowsOnce(): Promise<number> {
 
   const since = await getSetting<string | null>(PULLED_KEY, null);
   const hashes = await getSetting<Hashes>(HASH_KEY, {});
+  const orderIds = new Set<string>();
   let applied = 0;
   let newest = since;
   let from = 0;
@@ -280,22 +384,32 @@ async function pullCloudRowsOnce(): Promise<number> {
     const page = (data ?? []) as CloudRow[];
     if (!page.length) break;
 
+    const touched = new Set<string>();
     await transaction(async () => {
       for (const row of page) {
+        const key = `${row.table_name}|${row.row_id}`;
+        const orderId = orderIdOf(row);
+        if (orderId) touched.add(orderId);
         if (row.deleted) {
-          await deleteLocalRow(row.table_name, row.row_id);
-        } else if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) {
+          if (await deleteLocalRow(row.table_name, row.row_id)) applied += 1;
+          delete hashes[key];
           continue;
-        } else {
-          // A row that came down is not a local change, so its hash is kept.
-          hashes[`${row.table_name}|${row.row_id}`] = hashOf(row.table_name, row.data);
-          if (await applySharedRow(row.table_name, row.data, business.id)) applied += 1;
         }
+        if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) {
+          continue;
+        }
+        const hash = hashOf(row.table_name, row.data);
+        // The same values are already here. A repeated event must not write again.
+        if (hashes[key] === hash) continue;
+        // A row that came down is not a local change, so its hash is kept.
+        hashes[key] = hash;
+        if (await applySharedRow(row.table_name, row.data, business.id)) applied += 1;
       }
     });
     // New rows are on the phone now. Let the screens read them at once,
     // before the upload of this phone's own work starts.
-    if (applied > 0) pingLiveChange();
+    if (applied > 0) pingLiveChange([...touched]);
+    for (const orderId of touched) orderIds.add(orderId);
     const last = page[page.length - 1]?.updated_at;
     if (last && (!newest || last > newest)) newest = last;
     if (page.length < PAGE) break;
@@ -308,18 +422,20 @@ async function pullCloudRowsOnce(): Promise<number> {
   return applied;
 }
 
-async function deleteLocalRow(table: string, rowId: string): Promise<void> {
-  if (LOCAL_ONLY.has(table)) return;
+async function deleteLocalRow(table: string, rowId: string): Promise<boolean> {
+  if (LOCAL_ONLY.has(table)) return false;
   try {
     if (table === 'business_settings') {
       await run('DELETE FROM business_settings WHERE key = ?', [rowId]);
     } else if (table === 'gst_settings') {
-      return;
+      return false;
     } else {
       await run(`DELETE FROM ${quote(table)} WHERE id = ?`, [rowId]);
     }
+    return true;
   } catch (error) {
     console.warn(`Could not remove a ${table} row:`, error instanceof Error ? error.message : error);
+    return false;
   }
 }
 

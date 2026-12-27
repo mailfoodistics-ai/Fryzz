@@ -1,38 +1,63 @@
 /**
  * The one place that asks for a live download.
  *
- * Supabase Realtime sends a signal when another phone writes. The signals come
- * in bursts: one order writes many rows. This scheduler joins the burst into
- * one download.
+ * Supabase Realtime sends one event for each changed cloud row. The events of
+ * one tap come in a burst: an order, its items and its status rows. This
+ * scheduler joins the burst and then reads only those rows, so a change shows
+ * on the other phones in about a second.
  *
  * Rules:
- * - A signal waits a moment (250 ms), so a click reaches the other phone fast.
- * - Two downloads never start less than 3 s apart. This keeps the cloud light
- *   and the screens smooth when many people tap together.
+ * - One event waits a moment (150 ms), so a burst becomes one download.
+ * - Two downloads never start less than 1 s apart. This keeps Realtime usage
+ *   low when many people tap together and keeps the phone fast.
  * - A signal that comes during a download is never lost. It runs as soon as
- *   the running download ends and the 3 s gap is full. Before this, such a
- *   signal was dropped and the phone felt stuck.
+ *   the running download ends and the gap is full.
+ * - With no row detail (a deleted row, or a reconnect after missed time) the
+ *   scheduler runs a full catch-up download of the changed rows only.
  */
-import { pullCloudRows } from './cloudRows';
+import { fetchCloudRowsByKeys, pullCloudRows, type CloudKey } from './cloudRows';
 
 /** The wait after the first signal. Joins a burst of writes. */
-export const LIVE_BUNDLE_MS = 250;
+export const LIVE_BUNDLE_MS = 150;
 
 /** The least time between the start of two downloads. */
-export const LIVE_MIN_GAP_MS = 3000;
+export const LIVE_MIN_GAP_MS = 1000;
+
+export type LiveChange = {
+  keys?: CloudKey[];
+  orderIds?: string[];
+  /** True when the exact rows are unknown. Read everything that is new. */
+  full?: boolean;
+};
 
 let running = false;
 let pending = false;
 let lastStartAt = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+let pendingKeys = new Map<string, CloudKey>();
+let pendingOrders = new Set<string>();
+let pendingFull = false;
+
 /** True while a live download runs. */
 export function livePullRunning(): boolean {
   return running;
 }
 
+/** The time of the last live download, in ms. 0 when none ran yet. */
+export function lastLivePullAt(): number {
+  return lastStartAt;
+}
+
 /** Asks for a live download. Safe to call many times. */
-export function requestLivePull(): void {
+export function requestLivePull(change: LiveChange = { full: true }): void {
+  if (change.full || !change.keys?.length) {
+    pendingFull = true;
+  } else {
+    for (const key of change.keys) pendingKeys.set(`${key.table}|${key.rowId}`, key);
+  }
+  for (const id of change.orderIds ?? []) pendingOrders.add(id);
+
   if (timer) clearTimeout(timer);
   const wait = lastStartAt ? Math.max(LIVE_BUNDLE_MS, lastStartAt + LIVE_MIN_GAP_MS - Date.now()) : LIVE_BUNDLE_MS;
   timer = setTimeout(() => {
@@ -49,7 +74,7 @@ async function runOnce(): Promise<void> {
   }
   const gap = lastStartAt + LIVE_MIN_GAP_MS - Date.now();
   if (gap > 0) {
-    // The 3 s gap is not full yet. Keep the signal, run after the gap.
+    // The gap is not full yet. Keep the signal, run after the gap.
     pending = true;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
@@ -58,22 +83,44 @@ async function runOnce(): Promise<void> {
     }, gap);
     return;
   }
+
+  // Take the work now. A signal during the download starts a new set.
+  const keys = [...pendingKeys.values()];
+  const orders = [...pendingOrders];
+  const full = pendingFull;
+  pendingKeys = new Map();
+  pendingOrders = new Set();
+  pendingFull = false;
+
   running = true;
   pending = false;
   lastStartAt = Date.now();
   try {
-    await pullCloudRows();
+    if (full || !keys.length) {
+      await pullCloudRows();
+    } else {
+      await fetchCloudRowsByKeys(keys, orders);
+    }
   } catch (error) {
     console.warn('Live pull failed:', error instanceof Error ? error.message : error);
   } finally {
     running = false;
     // A change landed while this download ran. Read it now, after the gap.
-    if (pending) requestLivePull();
+    if (pending) {
+      const next: LiveChange = {};
+      if (pendingFull) next.full = true;
+      if (pendingKeys.size) next.keys = [...pendingKeys.values()];
+      if (pendingOrders.size) next.orderIds = [...pendingOrders];
+      pendingKeys = new Map();
+      pendingOrders = new Set();
+      pendingFull = false;
+      requestLivePull(next);
+    }
   }
 }
 
 /** The wait after a local write before the phone sends it. */
-export const PUSH_BUNDLE_MS = 400;
+export const PUSH_BUNDLE_MS = 250;
 
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -108,6 +155,9 @@ export function stopLivePull(): void {
   if (timer) clearTimeout(timer);
   timer = null;
   pending = false;
+  pendingKeys = new Map();
+  pendingOrders = new Set();
+  pendingFull = false;
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = null;
 }

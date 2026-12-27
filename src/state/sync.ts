@@ -3,6 +3,8 @@ import { syncAll, syncStatus } from '@/sync/supabaseEngine';
 
 type SyncState = {
   online: boolean;
+  /** The live connection to the cloud rows: off, connecting, live or retry. */
+  realtime: 'off' | 'connecting' | 'live' | 'retry';
   syncing: boolean;
   /** True when a sync request arrived while another sync was running. */
   syncAgain: boolean;
@@ -12,6 +14,7 @@ type SyncState = {
   lastError: string | null;
   deferred: boolean;
   setOnline: (online: boolean) => void;
+  setRealtime: (realtime: SyncState['realtime']) => void;
   refresh: () => Promise<void>;
   /** One sync entry point for auto and manual sync. Runs never overlap. */
   sync: () => Promise<void>;
@@ -19,6 +22,7 @@ type SyncState = {
 
 export const useSync = create<SyncState>()((set, get) => ({
   online: true,
+  realtime: 'off',
   syncing: false,
   syncAgain: false,
   pending: 0,
@@ -30,6 +34,7 @@ export const useSync = create<SyncState>()((set, get) => ({
     set({ online });
     if (online && !get().syncing) void get().sync();
   },
+  setRealtime: (realtime) => set({ realtime }),
   refresh: async () => {
     const status = await syncStatus();
     set({ pending: status.pending, failed: status.failed, lastSyncAt: status.lastSyncAt, lastError: status.lastError });

@@ -1,5 +1,6 @@
 import { all, first, nowIso, run } from '@/db/client';
-import { cloudRowsAvailable, hasPulledCloudRows, isCloudRowsMissing, pullCloudRows, pushCloudRows } from './cloudRows';
+import { cloudRowsAvailable, isCloudRowsMissing, pullCloudRows, pushCloudRows } from './cloudRows';
+import { lastLivePullAt, requestLivePull } from './livePull';
 import { getDeviceId } from '@/data/auth';
 import {
   hasNewerCloudBackup,
@@ -141,14 +142,8 @@ let lastPushAt = 0;
  * another phone writes, so the screen changes in about a second.
  */
 export async function pullChangesNow(): Promise<void> {
-  try {
-    if (!(await cloudRowsAvailable())) return;
-    await pullCloudRows();
-  } catch (error) {
-    if (!isCloudRowsMissing(error)) {
-      console.warn('Live pull failed:', error instanceof Error ? error.message : error);
-    }
-  }
+  // Goes through the live scheduler, so it never runs beside a full sync.
+  requestLivePull({ full: true });
 }
 
 /**
@@ -165,7 +160,10 @@ export async function syncAll(): Promise<PushResult> {
       // once, so the download goes before the upload below. The first run on a
       // new phone takes the same path, so an older local copy cannot push over
       // newer data from another phone.
-      await pullCloudRows();
+      //
+      // A live download that just ran already brought the new rows, so this
+      // round skips the download and stays light.
+      if (Date.now() - lastLivePullAt() > 2000) await pullCloudRows();
       // The upload of this phone's own work is slower. Run it less often, so
       // the rounds stay short and the food screens stay fresh.
       let pushed = 0;
