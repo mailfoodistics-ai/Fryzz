@@ -55,7 +55,7 @@ export const useSync = create<SyncState>()((set, get) => ({
         const result = await Promise.race([
           syncAll(),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Sync took too long. Check your internet and try again.')), 15_000),
+            setTimeout(() => reject(new Error('Sync timed out. Check your internet.')), 15_000),
           ),
         ]).catch((error) => ({
           ok: false,
