@@ -55,9 +55,53 @@ export async function first<T>(sql: string, params: SQLite.SQLiteBindValue[] = [
   return (await db.getFirstAsync<T>(sql, params)) ?? null;
 }
 
+/**
+ * A local write happened. The sync listens to this, so a tap reaches the
+ * other phones at once and not only on the slow safety timer.
+ */
+type WriteListener = () => void;
+
+const writeListeners = new Set<WriteListener>();
+let quietWrites = 0;
+
+/** Writes that the sync itself makes must not start another sync. */
+const SYNC_ONLY_SQL = /sync_queue|business_settings|last_sync_at|sync_status\s*=\s*'synced'/i;
+
+export function onLocalWrite(listener: WriteListener): () => void {
+  writeListeners.add(listener);
+  return () => {
+    writeListeners.delete(listener);
+  };
+}
+
+/** Runs sync writes without telling the listeners. */
+export async function withoutWriteSignal<T>(work: () => Promise<T>): Promise<T> {
+  quietWrites += 1;
+  try {
+    return await work();
+  } finally {
+    quietWrites -= 1;
+  }
+}
+
+function signalWrite(sql: string): void {
+  if (quietWrites > 0) return;
+  if (!/^\s*(insert|update|delete|replace)/i.test(sql)) return;
+  if (SYNC_ONLY_SQL.test(sql)) return;
+  for (const listener of writeListeners) {
+    try {
+      listener();
+    } catch {
+      // One listener with a problem must not stop the write.
+    }
+  }
+}
+
 export async function run(sql: string, params: SQLite.SQLiteBindValue[] = []) {
   const db = await getSqlite();
-  return db.runAsync(sql, params);
+  const result = await db.runAsync(sql, params);
+  signalWrite(sql);
+  return result;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { all, first, nowIso, run, transaction } from '@/db/client';
+import { all, first, nowIso, run, transaction, withoutWriteSignal } from '@/db/client';
 import { getSetting, setSetting } from '@/data/settings';
 import { getDeviceId } from '@/data/auth';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -158,7 +158,12 @@ async function collectLocalRows(): Promise<LocalRow[]> {
 }
 
 /** Sends only the rows that changed on this phone since the last send. */
-export async function pushCloudRows(): Promise<number> {
+export function pushCloudRows(): Promise<number> {
+  // The sync writes are not local changes, so they must not ask for a sync.
+  return withoutWriteSignal(pushCloudRowsOnce);
+}
+
+async function pushCloudRowsOnce(): Promise<number> {
   const businessId = await workspaceId();
   const local = await collectLocalRows();
   const hashes = await getSetting<Hashes>(HASH_KEY, {});
@@ -241,7 +246,8 @@ let pulling: Promise<number> | null = null;
 
 export function pullCloudRows(): Promise<number> {
   if (pulling) return pulling;
-  pulling = pullCloudRowsOnce().finally(() => {
+  // A row that comes down is not a local change, so it must not ask for a push.
+  pulling = withoutWriteSignal(pullCloudRowsOnce).finally(() => {
     pulling = null;
   });
   return pulling;

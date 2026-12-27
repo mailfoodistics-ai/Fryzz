@@ -133,7 +133,7 @@ export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
 }
 
 /** The wait between two uploads of this phone's own work, in ms. */
-const PUSH_EVERY_MS = 2000;
+const PUSH_EVERY_MS = 400;
 let lastPushAt = 0;
 
 /**
@@ -161,11 +161,10 @@ export async function pullChangesNow(): Promise<void> {
 export async function syncAll(): Promise<PushResult> {
   try {
     if (await cloudRowsAvailable()) {
-      // First run on this phone: read the shared rows first, so an older local
-      // copy cannot push over newer data from another phone.
-      if (!(await hasPulledCloudRows())) await pullCloudRows();
       // Read first. The work of the other phones must show on this phone at
-      // once, so the download goes before the upload below.
+      // once, so the download goes before the upload below. The first run on a
+      // new phone takes the same path, so an older local copy cannot push over
+      // newer data from another phone.
       await pullCloudRows();
       // The upload of this phone's own work is slower. Run it less often, so
       // the rounds stay short and the food screens stay fresh.

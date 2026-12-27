@@ -6,18 +6,21 @@ import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { liveSyncMs } from '@/lib/roles';
 import { cloudRowsAvailable } from '@/sync/cloudRows';
+import { onLocalWrite } from '@/db/client';
+import { requestLivePull, requestPushSoon, stopLivePull } from '@/sync/livePull';
 import { onLiveChange } from '@/sync/livePing';
-import { pullChangesNow } from '@/sync/supabaseEngine';
 import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 
 /**
  * Keeps every phone close to the cloud.
  *
- * The phone uploads its own copy and reads the other phones' copies on a short
- * timer: 6 seconds for the waiter and kitchen phones, 12 seconds for the owner
- * and manager. Each round is skipped when nothing changed, so it stays light.
- * Offline, the local SQLite data keeps working and the next round sends it.
+ * Supabase Realtime tells this phone the moment another phone writes. The
+ * live pull joins the taps of a burst and starts at most one download every
+ * 3 s, so the phone stays fast and never feels stuck.
+ *
+ * A slow check is the fallback only: it runs when the phone is online and the
+ * app is on the screen, and it covers a phone that lost the realtime socket.
  */
 export function LiveSync() {
   const queryClient = useQueryClient();
@@ -32,6 +35,10 @@ export function LiveSync() {
   // New rows can land in the middle of a sync. Read the screens again at once,
   // so the waiter sees the kitchen tap without waiting for the upload.
   useEffect(() => onLiveChange(() => void queryClient.invalidateQueries()), [queryClient]);
+
+  // A tap on this phone writes a local row. Send it at once, so the other
+  // phones see it in about a second and not on the slow safety timer.
+  useEffect(() => onLocalWrite(() => requestPushSoon()), []);
 
   useEffect(() => {
     void useSync.getState().refresh();
@@ -66,37 +73,44 @@ export function LiveSync() {
   }, [role]);
 
   // Supabase Realtime tells this phone the moment another phone writes a row.
-  // A short wait joins a burst of writes into one sync, and the timer above is
-  // the fallback for a dropped socket.
+  // Every signal goes to the live pull, which joins the burst and keeps at
+  // least 3 s between two downloads. The slow timer above is only the fallback.
   useEffect(() => {
     let active = true;
     let channel: ReturnType<typeof supabase.channel> | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    void (async () => {
-      if (!(await cloudRowsAvailable())) return;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = async () => {
+      if (!active) return;
+      if (!(await cloudRowsAvailable())) {
+        retry = setTimeout(() => void connect(), 10_000);
+        return;
+      }
       const workspaceId = await getSetting<string | null>('supabase_business_id', null);
-      if (!active || !workspaceId) return;
+      if (!active) return;
+      if (!workspaceId) {
+        // A new phone has no cloud shop yet. Try again after a sync.
+        retry = setTimeout(() => void connect(), 10_000);
+        return;
+      }
       channel = supabase
         .channel(`cloud_rows_${workspaceId}`)
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'cloud_rows', filter: `business_id=eq.${workspaceId}` },
           () => {
-            if (timer) clearTimeout(timer);
-            // A short wait joins a burst of writes into one download.
-            timer = setTimeout(() => {
-              if (!useSync.getState().online) return;
-              // Read the changed rows straight away. A full sync, with the
-              // upload, runs on the timer and must not hold this back.
-              void pullChangesNow();
-            }, 120);
+            if (!useSync.getState().online) return;
+            requestLivePull();
           },
         )
         .subscribe();
-    })();
+    };
+    void connect();
+
     return () => {
       active = false;
-      if (timer) clearTimeout(timer);
+      if (retry) clearTimeout(retry);
+      stopLivePull();
       channel?.unsubscribe();
     };
   }, [role]);
