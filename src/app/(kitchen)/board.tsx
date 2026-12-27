@@ -1,13 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Pressable, Text, View } from 'react-native';
 import { Button, Card, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
 import { addMade, finishItem, finishToken, kitchenBoard, kitchenDemand, type FlowToken } from '@/data/kitchenFlow';
 import { formatToken } from '@/lib/token';
 import { useAuth } from '@/state/auth';
-import { requestLivePull } from '@/sync/livePull';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
@@ -36,21 +35,6 @@ export default function KitchenBoardScreen() {
 
   const board = useQuery({ queryKey: ['kitchenBoard'], queryFn: kitchenBoard });
   const demand = useQuery({ queryKey: ['kitchenDemand'], queryFn: kitchenDemand });
-  const online = useSync((state) => state.online);
-
-  // The kitchen must never wait for the realtime socket alone. On open and
-  // every few seconds it reads what the other phones sent, so a new order
-  // shows here even if an event was missed.
-  useEffect(() => {
-    void useSync.getState().sync();
-    requestLivePull({ full: true });
-    const timer = setInterval(() => {
-      if (!useSync.getState().online) return;
-      void useSync.getState().sync();
-      requestLivePull({ full: true });
-    }, 4000);
-    return () => clearInterval(timer);
-  }, []);
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['kitchenBoard'] });
@@ -76,15 +60,6 @@ export default function KitchenBoardScreen() {
       setBusy(null);
     }
   };
-
-  if (!online) {
-    return (
-      <Screen padded scroll>
-        <Header title="Kitchen" subtitle="No internet" />
-        <EmptyState icon="cloud-offline-outline" title="No internet" message="Connect to the internet to use FRYZ. Orders, billing and the kitchen need a live connection." />
-      </Screen>
-    );
-  }
 
   const all = board.data ?? [];
   const tokens = all.filter((token) =>
@@ -217,9 +192,9 @@ function TokenCard({
         borderColor: started ? colors.brand : colors.border,
         padding: spacing.sm,
         gap: 6,
-        // Every card keeps the same height, so a token with one item and a
-        // token with five items take the same space. The items scroll inside.
-        height: 240,
+        // Every card keeps the same height, also when the token has one item
+        // only. The button stays at the bottom.
+        minHeight: 178,
         justifyContent: 'space-between',
       }}
     >
@@ -243,7 +218,6 @@ function TokenCard({
         </View>
       </View>
 
-      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
       {token.items.map((item) => {
         const left = item.qty - item.doneQty;
         const done = left <= 0;
@@ -309,7 +283,6 @@ function TokenCard({
           </View>
         );
       })}
-      </ScrollView>
       </View>
 
       <Button
