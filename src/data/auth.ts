@@ -5,7 +5,7 @@ import { hashPin, randomSalt, uuid } from '@/lib/ids';
 import { ADMIN_PERMISSIONS, KITCHEN_PERMISSIONS, MANAGER_PERMISSIONS, WAITER_PERMISSIONS } from '@/lib/permissions';
 import { roleLabel, type StaffRole } from '@/lib/roles';
 import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { getBusiness, getSetting, requireBusiness, setSetting } from './settings';
+import { createBusiness, getBusiness, getSetting, requireBusiness, setSetting } from './settings';
 
 export type UserRow = {
   id: string;
@@ -226,7 +226,13 @@ async function adoptCloudAccount(input: {
   name: string | null;
   role: 'admin' | 'manager';
 }): Promise<UserRow | null> {
-  const business = await getBusiness();
+  let business = await getBusiness();
+  // A new phone may have no cart data yet. Create a small local cart so the
+  // person can still sign in. The owner syncs the real data later.
+  if (!business) {
+    await createBusiness({ name: 'FRYZ', cartName: 'FRYZ' });
+    business = await getBusiness();
+  }
   if (!business) return null;
   const salt = randomSalt();
   const hash = await hashPin(input.password, salt);
