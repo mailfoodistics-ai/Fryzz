@@ -195,11 +195,11 @@ function TokenCard({
         // Every card keeps the same height, no matter how many items the
         // order has. Extra items scroll inside the card, so the grid stays
         // even and the button stays at the bottom.
-        height: 224,
+        height: 168,
         justifyContent: 'space-between',
       }}
     >
-      <View style={{ gap: 6 }}>
+      <View style={{ gap: 6, flex: 1 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
         <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary, flex: 1 }} numberOfLines={1}>
