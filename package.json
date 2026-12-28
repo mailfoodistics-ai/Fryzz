@@ -9,7 +9,7 @@
     "prebuild": "expo prebuild",
     "postinstall": "node scripts/patch-ndk-stl.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "node tests/engine.test.cjs && node tests/store.test.cjs",
+    "test": "node tests/engine.test.cjs && node tests/store.test.cjs && node tests/two-phones.test.cjs",
     "typecheck:worker": "tsc -p workers --noEmit",
     "export:android": "expo export --platform android",
     "build:apk": "bash scripts/build-apk.sh release",

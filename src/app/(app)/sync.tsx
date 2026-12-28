@@ -8,6 +8,7 @@ import { Button, Card, Chip, Field, Header, Screen, SectionTitle, Txt } from '@/
 import { getBusiness, getSetting, getSyncSettings, setSetting, SETTING_KEYS, type SyncSettings } from '@/data/settings';
 import { prettyDateTime } from '@/lib/dates';
 import { hasSecureSessionStorage, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { runCloudCheck, type CloudCheck } from '@/sync/cloudCheck';
 import { readableSyncError, resetFailedBackoff, syncQueueDetails } from '@/sync/supabaseEngine';
 import { pullSharedData, syncCloudMembers } from '@/sync/supabaseSnapshot';
 import { useAuth } from '@/state/auth';
@@ -37,6 +38,26 @@ export default function SyncScreen() {
   const [memberSyncBusy, setMemberSyncBusy] = useState(false);
   const [pullBusy, setPullBusy] = useState(false);
   const [pullMessage, setPullMessage] = useState<string | null>(null);
+  const [check, setCheck] = useState<CloudCheck | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+
+  const startCheck = async () => {
+    if (checkBusy) return;
+    setCheckBusy(true);
+    try {
+      setCheck(await runCloudCheck());
+    } finally {
+      setCheckBusy(false);
+    }
+  };
+
+  /** Forgets which rows this phone already sent, so one sync sends them again. */
+  const resendAll = async () => {
+    setCloudMessage(null);
+    await setSetting('cloud_row_hashes', {});
+    await sync.sync();
+    setCloudMessage('Every row of this phone is marked to send again. The next sync sends them.');
+  };
 
   const blockReason = !isSupabaseConfigured()
     ? 'add the Supabase URL and anon key to the app, then rebuild.'
@@ -279,6 +300,55 @@ Sales stay on SQLite for rush-hour speed. Each round sends only the rows that ch
         )}
         {cloudError ? <Txt variant="small" tone="error" style={{ marginTop: spacing.sm }}>{cloudError}</Txt> : null}
         {cloudMessage ? <Txt variant="small" tone="success" style={{ marginTop: spacing.sm }}>{cloudMessage}</Txt> : null}
+      </Card>
+
+      <SectionTitle title="Cloud check" />
+      <Card>
+        <Txt variant="small" tone="muted">
+          This reads the cloud and says how many rows of each kind this phone and the cloud hold. A waiter order must show in the cloud before the kitchen can see it.
+        </Txt>
+        <Button
+          title="Check now"
+          icon="cloud-done-outline"
+          variant="outline"
+          style={{ marginTop: spacing.sm }}
+          loading={checkBusy}
+          onPress={() => void startCheck()}
+        />
+        <Button
+          title="Send all rows again"
+          icon="cloud-upload-outline"
+          variant="outline"
+          style={{ marginTop: spacing.sm }}
+          onPress={() => void resendAll()}
+        />
+        {check ? (
+          <View style={{ marginTop: spacing.sm, gap: 2 }}>
+            <Txt variant="small" tone="muted">
+              {check.signedIn ? `Signed in as ${check.email ?? 'an account'}` : 'Not signed in to the cloud'}
+            </Txt>
+            <Txt variant="small" tone="muted">
+              Workspace: {check.workspaceId ? check.workspaceId.slice(0, 8) + '…' : 'none'} · your place: {check.membership}
+            </Txt>
+            <Txt variant="small" tone="muted">
+              Orders on this phone: {check.phoneOrders} · bill lines on this phone: {check.phoneItems}
+            </Txt>
+            {check.tables.map((row) => (
+              <Txt key={row.table} variant="small" tone="muted">
+                Cloud {row.table}: {row.cloud}
+              </Txt>
+            ))}
+            {check.problem ? (
+              <Txt variant="small" tone="error" style={{ marginTop: 4 }}>
+                {check.problem}
+              </Txt>
+            ) : (
+              <Txt variant="small" tone="success" style={{ marginTop: 4 }}>
+                The cloud answered. Compare these numbers with the other phone.
+              </Txt>
+            )}
+          </View>
+        ) : null}
       </Card>
 
       <SectionTitle title="Shared menu and settings" />

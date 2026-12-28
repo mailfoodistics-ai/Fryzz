@@ -351,6 +351,15 @@ async function pushCloudRowsOnce(forced?: string[]): Promise<number> {
   }
 
   const safe = await dropStaleLocalRows(batch, businessId, next, forced);
+  // A row that the guard kept back was not sent. Forget its new hash, or this
+  // phone would never send that row again.
+  const sent = new Set(safe.map((entry) => `${String(entry.table_name)}|${String(entry.row_id)}`));
+  for (const entry of batch) {
+    const key = `${String(entry.table_name)}|${String(entry.row_id)}`;
+    if (sent.has(key)) continue;
+    if (hashes[key] === undefined) delete next[key];
+    else next[key] = hashes[key];
+  }
   for (let index = 0; index < safe.length; index += 100) {
     const chunk = safe.slice(index, index + 100);
     const { error } = await supabase.from('cloud_rows').upsert(chunk, { onConflict: 'business_id,table_name,row_id' });
@@ -479,11 +488,15 @@ async function applyCloudRows(
         continue;
       }
       if (row.table_name === 'business_settings' && PHONE_ONLY_SETTINGS.has(String(row.data?.key ?? ''))) continue;
-      const hash = hashOf(row.table_name, row.data);
-      // The same values are already here. Skip the write.
-      if (hashes[key] === hash) continue;
-      hashes[key] = hash;
-      if (await applySharedRow(row.table_name, row.data, businessId)) applied += 1;
+              const hash = hashOf(row.table_name, row.data);
+        // The same values are already here. Skip the write.
+        if (hashes[key] === hash) continue;
+        // The mark is kept only when the row really landed, so a row that this
+        // phone could not write is read again on the next pull.
+        if (await applySharedRow(row.table_name, row.data, businessId)) {
+          hashes[key] = hash;
+          applied += 1;
+        }
     }
   });
   await setSetting(HASH_KEY, hashes);
@@ -535,9 +548,12 @@ async function pullCloudRowsOnce(): Promise<number> {
         const hash = hashOf(row.table_name, row.data);
         // The same values are already here. A repeated event must not write again.
         if (hashes[key] === hash) continue;
-        // A row that came down is not a local change, so its hash is kept.
-        hashes[key] = hash;
-        if (await applySharedRow(row.table_name, row.data, business.id)) applied += 1;
+        // A row that came down is not a local change. The mark is kept only when
+        // the row really landed, so a failed write is tried again.
+        if (await applySharedRow(row.table_name, row.data, business.id)) {
+          hashes[key] = hash;
+          applied += 1;
+        }
       }
     });
     // New rows are on the phone now. Let the screens read them at once,
