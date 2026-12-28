@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Button, Card, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
 import { addMade, finishItem, finishToken, kitchenBoard, kitchenDemand, type FlowToken } from '@/data/kitchenFlow';
 import { formatToken } from '@/lib/token';
@@ -10,6 +10,9 @@ import { useAuth } from '@/state/auth';
 import { useSync } from '@/state/sync';
 import { useTheme } from '@/theme/ThemeContext';
 import { font, radius, spacing } from '@/theme/tokens';
+
+/** One size for every order card on the kitchen board. */
+const CARD_HEIGHT = 224;
 
 function clock(value: string): string {
   const date = new Date(value);
@@ -192,13 +195,11 @@ function TokenCard({
         borderColor: started ? colors.brand : colors.border,
         padding: spacing.sm,
         gap: 6,
-        // Every card keeps the same height, also when the token has one item
-        // only. The button stays at the bottom.
-        minHeight: 178,
-        justifyContent: 'space-between',
+        // Every card is the same size, also when the token has one item or
+        // ten. Extra items scroll inside the card, so the grid stays even.
+        height: CARD_HEIGHT,
       }}
     >
-      <View style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Text style={{ fontFamily: font.bold, fontSize: 18, color: colors.text }}>{formatToken(token.tokenNo)}</Text>
         <Text style={{ fontFamily: font.medium, fontSize: 10, color: colors.textSecondary, flex: 1 }} numberOfLines={1}>
@@ -218,6 +219,12 @@ function TokenCard({
         </View>
       </View>
 
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ gap: 4 }}
+        showsVerticalScrollIndicator={false}
+        nestedScrollEnabled
+      >
       {token.items.map((item) => {
         const left = item.qty - item.doneQty;
         const done = left <= 0;
@@ -283,7 +290,7 @@ function TokenCard({
           </View>
         );
       })}
-      </View>
+      </ScrollView>
 
       <Button
         title="All done"

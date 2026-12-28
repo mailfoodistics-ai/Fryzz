@@ -1,6 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
-import { all, getSqlite, nowIso, run, transaction } from '@/db/client';
+import { all, nowIso, run, transaction } from '@/db/client';
 import { shareBackupFile } from '@/lib/exports';
 
 /** Tables included in a full business backup, in restore order. */
@@ -73,10 +73,8 @@ export async function restoreBackup(json: string): Promise<{ tables: number; row
   }
   if (parsed.format !== 'fryz-backup') throw new Error('This file is not a valid FRYZ backup.');
 
-  const db = await getSqlite();
   let restoredRows = 0;
   await transaction(async () => {
-    await db.execAsync('PRAGMA foreign_keys = OFF;');
     for (const table of [...BACKUP_TABLES].reverse()) {
       await run(`DELETE FROM ${table}`);
     }
@@ -99,7 +97,6 @@ export async function restoreBackup(json: string): Promise<{ tables: number; row
         rows += 1;
       }
     }
-    await db.execAsync('PRAGMA foreign_keys = ON;');
     restoredRows = rows;
   });
 

@@ -36,16 +36,18 @@ export default function RootLayout() {
     (async () => {
       try {
         await initDatabase();
-        // One-time clear for the move from testing to real use. The login, the
-        // shop details, the printer and the cloud link stay.
-        const { resetLocalDataOnce, clearCloudSnapshots } = await import('@/db/reset');
-        // A failed clear must never stop the app from opening. The phone can
-        // still use its own data, and setup can start.
-        let cleared = false;
+        // The phone keeps no database file. The cloud holds the only copy, so
+        // every launch loads the cart from it and puts the login back.
+        const { openShopFromCloud } = await import('@/db/boot');
+        let opened: { signedIn: boolean; business: boolean; error: string | null } = {
+          signedIn: false,
+          business: false,
+          error: null,
+        };
         try {
-          cleared = await resetLocalDataOnce();
+          opened = await openShopFromCloud();
         } catch (error) {
-          console.warn('Data reset skipped:', error instanceof Error ? error.message : error);
+          console.warn('Cloud open skipped:', error instanceof Error ? error.message : error);
         }
         const business = await getBusiness();
         if (!active) return;
@@ -58,7 +60,6 @@ export default function RootLayout() {
         }
         if (!active) return;
         setReady(true);
-        if (cleared) void clearCloudSnapshots();
         // Theme preference is stored in business settings.
         if (business) {
           const { getSetting } = await import('@/data/settings');
@@ -71,7 +72,7 @@ export default function RootLayout() {
           }
         }
       } catch (error) {
-        if (active) setBootError(error instanceof Error ? error.message : 'Could not open the local database.');
+        if (active) setBootError(error instanceof Error ? error.message : 'Could not open the cart.');
       } finally {
         if (active) setThemeChecked(true);
       }

@@ -16,7 +16,7 @@ export default function WelcomeScreen() {
             Run your cart with ease.
           </Txt>
           <Txt variant="small" tone="muted" style={{ marginTop: 8 }}>
-            Billing, tokens, kitchen and reports. It works offline on your phone.
+            Billing, tokens, kitchen and reports. Every order goes straight to your other phones.
           </Txt>
         </View>
       </FadeIn>

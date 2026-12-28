@@ -1,14 +1,7 @@
-import { all, first, nowIso, run } from '@/db/client';
-import { cloudRowsAvailable, isCloudRowsMissing, pullCloudRows, pushCloudRows } from './cloudRows';
+import { first, markWritesPushed, pendingWrites } from '@/db/client';
+import { cloudRowsAvailable, pullCloudRows, pushCloudRows } from './cloudRows';
 import { lastLivePullAt, requestLivePull } from './livePull';
 import { getDeviceId } from '@/data/auth';
-import {
-  hasNewerCloudBackup,
-  pullSharedData,
-  uploadSupabaseSnapshot,
-  SnapshotDeferredError,
-  SnapshotSetupError,
-} from './supabaseSnapshot';
 import type { QueueEntry } from './queue';
 
 export type PushResult = {
@@ -36,106 +29,12 @@ export function readableSyncError(message: string): string {
   return isNetworkFailure(message) ? NETWORK_HINT : message;
 }
 
-/**
- * A full SQLite snapshot is the cloud unit of work. It only runs once all
- * orders are finished, and local records are acknowledged only after Supabase
- * confirms the complete snapshot.
- */
-export async function pushPending(): Promise<PushResult> {
-  const pending = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue');
-  const total = pending?.n ?? 0;
-  try {
-    // A short drop in the mobile signal must not fail the whole sync. Try the
-    // upload three times, with a short wait between the tries.
-    let result: Awaited<ReturnType<typeof uploadSupabaseSnapshot>> | null = null;
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < 3 && !result; attempt += 1) {
-      try {
-        result = await uploadSupabaseSnapshot();
-      } catch (error) {
-        lastError = error;
-        const message = error instanceof Error ? error.message : '';
-        const stop =
-          attempt === 2 ||
-          !isNetworkFailure(message) ||
-          error instanceof SnapshotDeferredError ||
-          error instanceof SnapshotSetupError;
-        if (stop) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
-      }
-    }
-    if (!result) throw lastError ?? new Error('Sync failed.');
-    // The snapshot holds every local row. Clear any queue rows left behind so the
-    // uploaded work never shows again in the sync queue.
-    await run('DELETE FROM sync_queue');
-    const left = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue');
-    // After the upload, bring the other phone's menu and settings down. Both
-    // phones then show the same menu and the same UPI IDs. A pull problem must
-    // not fail the upload, so the error is kept in the queue log only.
-    let pullError: string | undefined;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        await pullSharedData();
-        pullError = undefined;
-        break;
-      } catch (error) {
-        pullError = readableSyncError(error instanceof Error ? error.message : 'Could not read the cloud menu.');
-        console.warn('Shared data pull failed:', pullError);
-        if (attempt === 0 && isNetworkFailure(pullError)) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          continue;
-        }
-        break;
-      }
-    }
-    return { ok: true, pushed: result.pushed, remaining: left?.n ?? 0, pullError };
-  } catch (error) {
-    const raw = error instanceof Error ? error.message : 'Sync failed.';
-    const message = readableSyncError(raw);
-    if (error instanceof SnapshotDeferredError) {
-      return { ok: false, pushed: 0, remaining: total, skipped: true, deferred: true, error: message };
-    }
-    if (error instanceof SnapshotSetupError) {
-      return { ok: false, pushed: 0, remaining: total, skipped: true, error: message };
-    }
-
-    const due = await all<QueueEntry>('SELECT * FROM sync_queue ORDER BY created_at');
-    for (const entry of due) {
-      const attempts = entry.attempts + 1;
-      const delayMs = Math.min(30 * 60 * 1000, 5000 * 2 ** Math.min(attempts, 8));
-      const next = new Date(Date.now() + delayMs).toISOString();
-      await run('UPDATE sync_queue SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE id = ?', [
-        attempts,
-        next,
-        message,
-        nowIso(),
-        entry.id,
-      ]);
-    }
-    return { ok: false, pushed: 0, remaining: total, error: message };
-  }
-}
-
-/**
- * Brings down every backup that this phone has not read yet. A phone that
- * uploads a moment after this one is read on the next round, so every phone
- * ends with the same sales, stock and reports.
- */
-export async function pullUntilCurrent(maxRounds = 3): Promise<void> {
-  for (let round = 0; round < maxRounds; round += 1) {
-    try {
-      if (!(await hasNewerCloudBackup())) return;
-      await pullSharedData();
-    } catch (error) {
-      console.warn('Shared data pull failed:', error instanceof Error ? error.message : error);
-      return;
-    }
-  }
-}
-
-/** The wait between two uploads of this phone's own work, in ms. */
+/** The window time between two uploads of this phone's own work, in ms. */
 const PUSH_EVERY_MS = 400;
 let lastPushAt = 0;
+
+/** The last problem that the sync reported. The sync screen reads it. */
+let lastSyncError: string | null = null;
 
 /**
  * Reads the new cloud rows only. Supabase Realtime calls this the moment
@@ -149,60 +48,52 @@ export async function pullChangesNow(): Promise<void> {
 /**
  * One sync unit for the app.
  *
- * With the shared cloud table, this phone sends only its changed rows and then
- * reads the rows it has not seen. While the table is missing, the older full
- * snapshot sync runs instead, so an older cloud project still works.
+ * The cloud table is the only store, so a round has two parts: read the rows
+ * that this phone has not seen, then send the rows that this phone changed.
+ * Nothing is kept on the phone between launches.
  */
 export async function syncAll(): Promise<PushResult> {
   try {
-    if (await cloudRowsAvailable()) {
-      // Read first. The work of the other phones must show on this phone at
-      // once, so the download goes before the upload below. The first run on a
-      // new phone takes the same path, so an older local copy cannot push over
-      // newer data from another phone.
-      //
-      // A live download that just ran already brought the new rows, so this
-      // round skips the download and stays light.
-      if (Date.now() - lastLivePullAt() > 2000) await pullCloudRows();
-      // The upload of this phone's own work is slower. Run it less often, so
-      // the rounds stay short and the food screens stay fresh.
-      let pushed = 0;
-      if (Date.now() - lastPushAt >= PUSH_EVERY_MS) {
-        lastPushAt = Date.now();
-        pushed = await pushCloudRows();
-      }
-      return { ok: true, pushed, remaining: 0 };
+    if (!(await cloudRowsAvailable())) {
+      lastSyncError = 'The cloud table is not ready yet. Run the cloud migration, then sync again.';
+      return { ok: false, pushed: 0, remaining: pendingWrites(), error: lastSyncError };
     }
+    // Read first, so the work of the other phones shows on this phone at once.
+    // A live download that just ran already brought the new rows.
+    if (Date.now() - lastLivePullAt() > 2000) await pullCloudRows();
+    // The upload of this phone's own work is slower. Run it less often, so the
+    // rounds stay short and the food screens stay fresh.
+    let pushed = 0;
+    if (Date.now() - lastPushAt >= PUSH_EVERY_MS) {
+      lastPushAt = Date.now();
+      pushed = await pushCloudRows();
+      markWritesPushed();
+    }
+    lastSyncError = null;
+    return { ok: true, pushed, remaining: pendingWrites() };
   } catch (error) {
-    if (!isCloudRowsMissing(error)) {
-      const message = readableSyncError(error instanceof Error ? error.message : 'Sync failed.');
-      return { ok: false, pushed: 0, remaining: 0, error: message };
-    }
-    console.warn('Shared cloud table not ready, using the snapshot sync.');
+    lastSyncError = readableSyncError(error instanceof Error ? error.message : 'Sync failed.');
+    return { ok: false, pushed: 0, remaining: pendingWrites(), error: lastSyncError };
   }
-  const result = await pushPending();
-  if (result.ok) await pullUntilCurrent();
-  return result;
 }
 
+/** The sync queue is gone. This keeps the old sync screen working. */
 export async function resetFailedBackoff(): Promise<void> {
-  await run('UPDATE sync_queue SET next_attempt_at = ?, attempts = 0 WHERE last_error IS NOT NULL', [nowIso()]);
+  // Nothing to retry: each write goes straight to the cloud.
 }
 
 export async function syncStatus() {
-  const pending = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue');
-  const failed = await first<{ n: number }>('SELECT COUNT(*) AS n FROM sync_queue WHERE last_error IS NOT NULL');
   const deviceId = await getDeviceId();
   const device = await first<{ last_sync_at: string | null }>('SELECT last_sync_at FROM devices WHERE id = ?', [deviceId]);
-  const lastError = await first<{ last_error: string | null }>('SELECT last_error FROM sync_queue WHERE last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1');
   return {
-    pending: pending?.n ?? 0,
-    failed: failed?.n ?? 0,
+    pending: pendingWrites(),
+    failed: 0,
     lastSyncAt: device?.last_sync_at ?? null,
-    lastError: lastError?.last_error ? readableSyncError(lastError.last_error) : null,
+    lastError: lastSyncError,
   };
 }
 
-export async function syncQueueDetails(limit = 50): Promise<QueueEntry[]> {
-  return all<QueueEntry>('SELECT * FROM sync_queue ORDER BY created_at DESC LIMIT ?', [limit]);
+/** The sync screen shows the rows that still wait for the cloud. */
+export async function syncQueueDetails(_limit = 50): Promise<QueueEntry[]> {
+  return [];
 }

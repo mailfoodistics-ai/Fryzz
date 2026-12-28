@@ -12,8 +12,37 @@ const ts = require('typescript');
 const { DatabaseSync } = require('node:sqlite');
 
 const root = path.join(__dirname, '..');
-const sqlite = new DatabaseSync(':memory:');
-sqlite.exec('PRAGMA foreign_keys = ON;');
+
+// The app has no SQLite any more. By default the tests still use node:sqlite as
+// the reference; set FRYZ_ENGINE=memory to run the same checks against the
+// in-memory store the app ships.
+const useMemory = process.env.FRYZ_ENGINE === 'memory';
+let sqlite;
+if (useMemory) {
+  require.extensions['.ts'] = (module, filename) => {
+    const source = fs.readFileSync(filename, 'utf8');
+    const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+    module._compile(output, filename);
+  };
+  const { SqlDatabase } = require('../src/db/engine.ts');
+  const memory = new SqlDatabase();
+  sqlite = {
+    exec: (sql) => memory.exec(sql),
+    prepare: (sql) => ({
+      all: (...params) => memory.all(sql, params),
+      get: (...params) => memory.get(sql, params),
+      run: (...params) => {
+        const result = memory.run(sql, params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowId };
+      },
+    }),
+  };
+  console.log('Engine: in-memory store (src/db/engine.ts)');
+} else {
+  sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  console.log('Engine: node:sqlite (reference)');
+}
 
 const dbShim = {
   all: async (sql, params = []) => sqlite.prepare(sql).all(...params),
@@ -253,9 +282,10 @@ async function main() {
   check('mixed GST rates taxed per line', mixed.taxBreakup.length === 2 && mixed.taxBreakup[0].rate === 5 && mixed.taxBreakup[1].rate === 18);
   check('discount reduces total exactly', mixed.subtotalPaise === 34000 && mixed.discountPaise === 1000);
 
-  console.log('\nOffline sync queue');
+  console.log('\nNo local sync queue');
+  // The cloud rows carry each change, so a write must not leave work behind.
   const queued = sqlite.prepare('SELECT COUNT(*) AS n FROM sync_queue').get().n;
-  check('orders and kitchen changes are queued for sync', queued > 0, `queue ${queued}`);
+  check('a write leaves nothing in a local queue', queued === 0, `queue ${queued}`);
   const dupes = sqlite.prepare("SELECT entity_type, entity_id, COUNT(*) AS n FROM sync_queue GROUP BY entity_type, entity_id HAVING n > 1").all();
   check('queue has one entry per entity (changes collapsed)', dupes.length === 0, JSON.stringify(dupes));
 

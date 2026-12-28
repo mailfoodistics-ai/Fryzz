@@ -9,7 +9,7 @@
     "prebuild": "expo prebuild",
     "postinstall": "node scripts/patch-ndk-stl.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "node tests/engine.test.cjs",
+    "test": "node tests/engine.test.cjs && node tests/store.test.cjs",
     "typecheck:worker": "tsc -p workers --noEmit",
     "export:android": "expo export --platform android",
     "build:apk": "bash scripts/build-apk.sh release",
@@ -22,7 +22,6 @@
     "@react-native-community/netinfo": "12.0.1",
     "@supabase/supabase-js": "^2.120.1",
     "@tanstack/react-query": "^5.108.9",
-    "drizzle-orm": "^0.45.4",
     "expo": "~58.1.4",
     "expo-bluetooth-thermal-printer": "^1.0.1",
     "expo-build-properties": "~58.0.12",
@@ -42,7 +41,6 @@
     "expo-router": "~58.1.1",
     "expo-secure-store": "~58.0.4",
     "expo-sharing": "~58.0.24",
-    "expo-sqlite": "~58.0.19",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -57,7 +55,6 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
-    "drizzle-kit": "^0.31.11",
     "typescript": "~6.0.3"
   }
 }

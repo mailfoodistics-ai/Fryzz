@@ -1,41 +1,28 @@
-import * as SQLite from 'expo-sqlite';
-import { drizzle, type ExpoSQLiteDatabase } from 'drizzle-orm/expo-sqlite';
-import * as schema from './schema';
+import { SqlDatabase, type SqlValue } from './engine';
 import { MIGRATIONS } from './migrations';
 
-const DB_NAME = 'fryz.db';
+/**
+ * The working copy of the shop data.
+ *
+ * There is no database file. Every row lives in memory, and Supabase holds the
+ * only lasting copy: the sync sends each change up and Realtime brings the
+ * other phones' changes down. When the app closes, the memory goes away and
+ * the next open loads the cart from the cloud again.
+ */
 
-let sqlite: SQLite.SQLiteDatabase | null = null;
-let orm: ExpoSQLiteDatabase<typeof schema> | null = null;
-
-export async function getSqlite(): Promise<SQLite.SQLiteDatabase> {
-  if (!sqlite) {
-    sqlite = await SQLite.openDatabaseAsync(DB_NAME);
-  }
-  return sqlite;
-}
-
-export async function getOrm(): Promise<ExpoSQLiteDatabase<typeof schema>> {
-  if (!orm) {
-    orm = drizzle(await getSqlite(), { schema });
-  }
-  return orm;
-}
-
+let database: SqlDatabase | null = null;
 let ready: Promise<void> | null = null;
 
-export function initDatabase(): Promise<void> {
+export function getStore(): SqlDatabase {
+  if (!database) database = new SqlDatabase();
+  return database;
+}
+
+export async function initDatabase(): Promise<void> {
   if (!ready) {
     ready = (async () => {
-      const db = await getSqlite();
-      await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-      const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-      let version = row?.user_version ?? 0;
-      for (let i = version; i < MIGRATIONS.length; i += 1) {
-        await db.execAsync(MIGRATIONS[i]);
-        version = i + 1;
-        await db.execAsync(`PRAGMA user_version = ${version}`);
-      }
+      const store = getStore();
+      for (const migration of MIGRATIONS) store.exec(migration);
     })().catch((error) => {
       ready = null;
       throw error;
@@ -45,14 +32,25 @@ export function initDatabase(): Promise<void> {
 }
 
 /** Typed helper for read queries. */
-export async function all<T>(sql: string, params: SQLite.SQLiteBindValue[] = []): Promise<T[]> {
-  const db = await getSqlite();
-  return db.getAllAsync<T>(sql, params);
+export async function all<T>(sql: string, params: SqlValue[] = []): Promise<T[]> {
+  return getStore().all<T>(sql, params);
 }
 
-export async function first<T>(sql: string, params: SQLite.SQLiteBindValue[] = []): Promise<T | null> {
-  const db = await getSqlite();
-  return (await db.getFirstAsync<T>(sql, params)) ?? null;
+export async function first<T>(sql: string, params: SqlValue[] = []): Promise<T | null> {
+  return getStore().get<T>(sql, params);
+}
+
+/** Runs a statement and returns how many rows it touched. */
+export async function run(sql: string, params: SqlValue[] = []) {
+  const store = getStore();
+  const result = store.run(sql, params);
+  signalWrite(sql);
+  return result;
+}
+
+/** Runs several statements, for a schema change or a bulk edit. */
+export async function exec(sql: string): Promise<void> {
+  getStore().exec(sql);
 }
 
 /**
@@ -84,10 +82,20 @@ export async function withoutWriteSignal<T>(work: () => Promise<T>): Promise<T> 
   }
 }
 
-function signalWrite(sql: string): void {
-  if (quietWrites > 0) return;
-  if (!/^\s*(insert|update|delete|replace)/i.test(sql)) return;
-  if (SYNC_ONLY_SQL.test(sql)) return;
+let dirtyWrites = 0;
+
+/** How many local changes wait for the cloud upload. */
+export function pendingWrites(): number {
+  return dirtyWrites;
+}
+
+/** The upload finished, so nothing waits any more. */
+export function markWritesPushed(): void {
+  dirtyWrites = 0;
+}
+
+function notify(): void {
+  dirtyWrites += 1;
   for (const listener of writeListeners) {
     try {
       listener();
@@ -97,31 +105,62 @@ function signalWrite(sql: string): void {
   }
 }
 
-export async function run(sql: string, params: SQLite.SQLiteBindValue[] = []) {
-  const db = await getSqlite();
-  const result = await db.runAsync(sql, params);
-  signalWrite(sql);
-  return result;
+function signalWrite(sql: string): void {
+  if (quietWrites > 0) return;
+  if (!/^\s*(insert|update|delete|replace)/i.test(sql)) return;
+  if (SYNC_ONLY_SQL.test(sql)) return;
+  if (inTransaction) {
+    // A rollback must not tell the screens about a change that never stayed.
+    pendingSignal = true;
+    return;
+  }
+  notify();
+}
+
+let inTransaction = false;
+let pendingSignal = false;
+
+/** Runs work as one unit: either every write stays or none of them does. */
+export async function transaction<T>(work: () => Promise<T>): Promise<T> {
+  const store = getStore();
+  const outermost = !inTransaction;
+  if (outermost) {
+    inTransaction = true;
+    pendingSignal = false;
+    store.begin();
+  }
+  try {
+    const result = await work();
+    if (outermost) {
+      store.commit();
+      inTransaction = false;
+      if (pendingSignal) {
+        pendingSignal = false;
+        notify();
+      }
+    }
+    return result;
+  } catch (error) {
+    if (outermost) {
+      store.rollback();
+      inTransaction = false;
+      pendingSignal = false;
+    }
+    throw error;
+  }
 }
 
 /**
- * Runs work in a single SQLite transaction. Foreign keys are enforced because
- * all statements use the primary connection.
+ * Removes the shop data from memory. The login and the phone identity stay, so
+ * the app still works and the cloud holds the only copy of any cleared row.
  */
-export async function transaction<T>(work: () => Promise<T>): Promise<T> {
-  const db = await getSqlite();
-  let result: T | undefined;
-  let failed: unknown = null;
-  await db.withTransactionAsync(async () => {
-    try {
-      result = await work();
-    } catch (error) {
-      failed = error;
-      throw error;
-    }
-  });
-  if (failed) throw failed;
-  return result as T;
+export function clearLocalRows(keepTables: string[] = []): void {
+  getStore().clearAll(keepTables);
+}
+
+/** Table names in the working copy. Used by the cloud sync. */
+export async function listTables(): Promise<string[]> {
+  return getStore().tableNames();
 }
 
 export function nowIso(): string {
