@@ -5,7 +5,16 @@ import { useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import { Badge, Button, Card, EmptyState, Field, Header, Screen, SectionTitle, Sheet, Skeleton, Txt } from '@/components/ui';
 import { FadeIn } from '@/components/motion';
-import { changePassword, changeRole, createUser, deleteUser, listUsers, type PublicUser } from '@/data/auth';
+import {
+  changePassword,
+  changeRole,
+  cloudStaffRoles,
+  createUser,
+  deleteUser,
+  listUsers,
+  setRoleForEmail,
+  type PublicUser,
+} from '@/data/auth';
 import { getBusiness } from '@/data/settings';
 import { roleLabel, STAFF_ROLES, type StaffRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
@@ -35,6 +44,36 @@ export default function StaffScreen() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [roleFor, setRoleFor] = useState<PublicUser | null>(null);
   const [newRole, setNewRole] = useState<StaffRole>('waiter');
+  const [roleEmail, setRoleEmail] = useState('');
+  const [rolePick, setRolePick] = useState<StaffRole>('waiter');
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [roleNote, setRoleNote] = useState<string | null>(null);
+  const [roleProblem, setRoleProblem] = useState<string | null>(null);
+
+  const cloudRoles = useQuery({ queryKey: ['cloudStaffRoles'], queryFn: cloudStaffRoles, enabled: isAdmin });
+
+  /** Gives a role to an email that already has a cloud login. */
+  const saveEmailRole = async () => {
+    if (roleBusy) return;
+    if (!roleEmail.trim()) {
+      setRoleProblem('Enter the email address first.');
+      return;
+    }
+    setRoleBusy(true);
+    setRoleNote(null);
+    setRoleProblem(null);
+    try {
+      await setRoleForEmail(roleEmail, rolePick);
+      setRoleNote(`${roleEmail.trim().toLowerCase()} will open the ${roleLabel(rolePick).toLowerCase()} screen on every phone.`);
+      setRoleEmail('');
+      await queryClient.invalidateQueries({ queryKey: ['cloudStaffRoles'] });
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
+    } catch (e) {
+      setRoleProblem(e instanceof Error ? e.message : 'Could not save the role.');
+    } finally {
+      setRoleBusy(false);
+    }
+  };
 
   const remove = (user: PublicUser) => {
     Alert.alert('Delete staff', `Delete ${user.name}? Their login is removed from this device and from the cloud workspace. This cannot be undone.`, [
@@ -105,6 +144,7 @@ export default function StaffScreen() {
       setWarning(result.warning);
       setRoleFor(null);
       await queryClient.invalidateQueries({ queryKey: ['users'] });
+      await queryClient.invalidateQueries({ queryKey: ['cloudStaffRoles'] });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not change the role.');
     } finally {
@@ -150,6 +190,63 @@ export default function StaffScreen() {
         </View>
       ) : null}
 
+      {isAdmin ? (
+        <Card style={{ marginBottom: spacing.md }}>
+          <Txt variant="bodyStrong">Role for an email</Txt>
+          <Txt variant="small" tone="muted" style={{ marginTop: 2, marginBottom: spacing.sm }}>
+            Give a role to an email that already has a login. The person then opens that screen on every phone. No cart row is needed.
+          </Txt>
+          <Field
+            label="Email"
+            value={roleEmail}
+            onChangeText={(value) => {
+              setRoleEmail(value);
+              setRoleProblem(null);
+              setRoleNote(null);
+            }}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="name@example.com"
+          />
+          <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.sm }}>
+            {STAFF_ROLES.map((option) => {
+              const active = rolePick === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  onPress={() => setRolePick(option.value)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={{
+                    flex: 1,
+                    paddingVertical: spacing.sm,
+                    borderRadius: radius.md,
+                    borderWidth: 1,
+                    borderColor: active ? colors.text : colors.border,
+                    backgroundColor: active ? colors.bgSecondary : colors.card,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontFamily: font.semibold, fontSize: 12, color: colors.text }}>{option.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Button title="Save role" icon="checkmark" onPress={() => void saveEmailRole()} loading={roleBusy} />
+          {roleNote ? (
+            <Txt variant="small" tone="success" style={{ marginTop: spacing.sm }}>
+              {roleNote}
+            </Txt>
+          ) : null}
+          {roleProblem ? (
+            <Txt variant="small" tone="error" style={{ marginTop: spacing.sm }}>
+              {roleProblem}
+            </Txt>
+          ) : null}
+        </Card>
+      ) : null}
+
       {notice ? (
         <Txt variant="small" tone="success" style={{ marginBottom: spacing.sm }}>
           {notice}
@@ -188,6 +285,11 @@ export default function StaffScreen() {
                   <Txt variant="small" tone="muted">
                     {user.role === 'admin' ? 'Owner · full access' : roleLabel(user.role)}
                   </Txt>
+                  {user.email && cloudRoles.data?.[user.email.toLowerCase()] && cloudRoles.data[user.email.toLowerCase()] !== user.role ? (
+                    <Txt variant="small" tone="warning">
+                      On the cloud: {roleLabel(cloudRoles.data[user.email.toLowerCase()])}
+                    </Txt>
+                  ) : null}
                 </View>
                 <Badge label={roleLabel(user.role)} tone={user.role === 'admin' ? 'brand' : 'neutral'} size="sm" />
               </View>

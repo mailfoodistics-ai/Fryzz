@@ -5,6 +5,7 @@ import { hashPin, randomSalt, uuid } from '@/lib/ids';
 import { ADMIN_PERMISSIONS, KITCHEN_PERMISSIONS, MANAGER_PERMISSIONS, WAITER_PERMISSIONS } from '@/lib/permissions';
 import { roleLabel, type StaffRole } from '@/lib/roles';
 import { cloudSignUpAccount, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { listCloudRoles, readCloudRole, writeCloudRole } from './staffRoles';
 import { createBusiness, getBusiness, getSetting, requireBusiness, setSetting } from './settings';
 
 export type UserRow = {
@@ -148,9 +149,18 @@ export async function createUser(input: {
     [uuid(), input.businessId, input.role, now],
   );
 
+  // The role goes next to the login at once, so this person gets the right
+  // screen on any phone from the first sign-in.
+  try {
+    await writeCloudRole(email, input.role);
+  } catch (e) {
+    const text = e instanceof Error ? e.message : 'The cloud did not take the role.';
+    warning = warning ? `${warning} ${text}` : text;
+  }
+
   // Put the new staff account into the cloud at once, so their phone can log
-  // in with the right role without waiting for the next sync. Best effort: the
-  // next sync covers a failure.
+  // in without waiting for the next sync. Best effort: the next sync covers a
+  // failure.
   if (input.signUpCloud) {
     void pushNewStaffRow(id);
   }
@@ -228,32 +238,30 @@ async function cloudMembershipForAccount(): Promise<{ businessId: string; role: 
 }
 
 /**
- * The role that the owner set in the cart for this email.
+ * The role that the owner gave this email, kept next to the login.
  *
- * The cart is the truth. The cloud member table only knows owner and member,
- * so it cannot tell a waiter from a manager. This reads the shared cart row.
+ * The role is not part of the cart rows. One small cloud table holds it, so a
+ * sign-in reads the right screen on every phone, and an email that already has
+ * a Supabase login can get a role without a cart row.
  */
-async function cartRoleForEmail(email: string, businessId: string | null): Promise<StaffRole | null> {
-  if (!businessId) return null;
-  try {
-    const { data, error } = await supabase
-      .from('cloud_rows')
-      .select('data')
-      .eq('business_id', businessId)
-      .eq('table_name', 'users')
-      .eq('deleted', false);
-    if (error) return null;
-    for (const item of (data ?? []) as { data?: { email?: string | null; role?: string } }[]) {
-      const row = item.data ?? {};
-      if (!row.email) continue;
-      if (normalizeEmail(String(row.email)) !== email) continue;
-      const role = String(row.role ?? '');
-      if (role === 'admin' || role === 'manager' || role === 'waiter' || role === 'kitchen') return role;
-    }
-  } catch {
-    // Offline. The local row or the cloud member row decides.
+async function authRoleForEmail(email: string, businessId: string | null): Promise<StaffRole | null> {
+  return readCloudRole(email, businessId);
+}
+
+/** Gives this email a role that every phone sees. */
+export async function setRoleForEmail(email: string, role: StaffRole): Promise<void> {
+  const wanted = normalizeEmail(email);
+  await writeCloudRole(wanted, role);
+  // A cart row on this phone takes the same role, so this screen shows it now.
+  const local = await findUserByEmail(wanted);
+  if (local && local.role !== role) {
+    await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [role, nowIso(), local.id]);
   }
-  return null;
+}
+
+/** The role of every email in this workspace, for the Staff screen. */
+export async function cloudStaffRoles(): Promise<Record<string, StaffRole>> {
+  return listCloudRoles();
 }
 
 /**
@@ -282,19 +290,11 @@ async function adoptCloudAccount(input: {
   const salt = randomSalt();
   const hash = await hashPin(input.password, salt);
   const now = nowIso();
-  const cartRole = await cartRoleForEmail(input.email, input.workspaceId);
+  const authRole = await authRoleForEmail(input.email, input.workspaceId);
   const existing = await findUserByEmail(input.email);
-  // A staff account needs a cart row. Without one the cart does not know the
-  // role, and a waiter would open the manager view by mistake. Stop here and
-  // say what to do instead of opening the wrong dashboard.
-  if (input.role !== 'admin' && !cartRole && !existing) {
-    throw new Error(
-      'The cart has no staff row for this email yet. Ask the owner to open Staff, find this email and press Save again. Then sign in here once more.',
-    );
-  }
-  // Owner in the workspace is always the owner here. Every other account keeps
-  // the role that the cart gives it, so a waiter never opens the manager view.
-  const role: StaffRole = input.role === 'admin' ? 'admin' : (cartRole ?? existing?.role ?? input.role);
+  // Owner in the workspace is always the owner here. Every other account takes
+  // the role that the owner gave this email next to the login.
+  const role: StaffRole = input.role === 'admin' ? 'admin' : (authRole ?? existing?.role ?? input.role);
   if (existing) {
     await run('UPDATE users SET business_id = ?, role = ?, pin_hash = ?, pin_salt = ?, active = 1, updated_at = ? WHERE id = ?', [
       business.id,
@@ -524,12 +524,12 @@ export async function restoreSession(): Promise<AuthUser | null> {
       }
       if (cloudEmail) {
         const membership = await cloudMembershipForAccount();
-        // The cart role wins. The cloud member row only says owner or member,
-        // so it can never turn a waiter into a manager. When the cart role did
-        // not come down yet, this phone keeps the role it already has.
+        // The role next to the login wins. The cloud member row only says owner
+        // or member, so it can never turn a waiter into a manager. When the new
+        // role did not come down yet, this phone keeps the role it has.
         const workspaceId = await getSetting<string | null>('supabase_business_id', null);
-        const cartRole = await cartRoleForEmail(cloudEmail, workspaceId);
-        const wanted: StaffRole = cartRole ?? (membership?.role === 'admin' ? 'admin' : user.role);
+        const authRole = await authRoleForEmail(cloudEmail, workspaceId ?? membership?.businessId ?? null);
+        const wanted: StaffRole = authRole ?? (membership?.role === 'admin' ? 'admin' : user.role);
         if (wanted !== user.role) {
           await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [wanted, nowIso(), user.id]);
           user.role = wanted;
@@ -553,11 +553,8 @@ export async function restoreSession(): Promise<AuthUser | null> {
 /**
  * The owner changes the role of a staff account.
  *
- * The cart row is the one truth, so the new role goes up to the cloud and
- * every phone reads it. The owner row does not change here.
- *
- * The cloud row is read back after the push. The warning says the truth when
- * the cloud did not take the new role, so the owner is never left guessing.
+ * The role sits next to the login, so the change reaches every phone with one
+ * small row and no cart row is needed. The owner row does not change here.
  */
 export async function changeRole(userId: string, role: StaffRole): Promise<{ warning: string | null }> {
   const user = await first<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
@@ -571,52 +568,20 @@ export async function changeRole(userId: string, role: StaffRole): Promise<{ war
     'INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)',
     [uuid(), user.business_id, role, now],
   );
-  const businessId = await getSetting<string | null>('supabase_business_id', null);
-  if (!businessId) {
-    return { warning: 'The cloud workspace link is missing on this phone. Log out, then log in again with the owner email and password.' };
+  if (!user.email) {
+    throw new Error('This account has no email, so it cannot get a role on the other phones.');
   }
 
-  const { pushCloudRows, pullCloudRows } = await import('@/sync/cloudRows');
-  const key = [`users|${userId}`];
-
-  /** The role this email has in the cloud right now, or null when it is gone. */
-  const cloudRoleOf = async (): Promise<{ role: string | null; problem: string | null }> => {
-    const { data, error } = await supabase
-      .from('cloud_rows')
-      .select('data,deleted')
-      .eq('business_id', businessId)
-      .eq('table_name', 'users')
-      .eq('row_id', userId)
-      .maybeSingle();
-    if (error) return { role: null, problem: error.message };
-    if (!data || data.deleted === true) return { role: null, problem: null };
-    return { role: String(((data.data ?? {}) as { role?: string }).role ?? ''), problem: null };
-  };
-
+  // The role lives next to the login. One small cloud row changes it for every
+  // phone, and it is read back at once so the owner sees the truth.
   try {
-    // The push carries this row even when this phone read the cloud a while
-    // ago, so the owner's own change always goes up.
-    await pushCloudRows(key);
-    let answer = await cloudRoleOf();
-    if (answer.problem) return { warning: `The cloud did not answer. Check the internet, then press Save role again. ${answer.problem}` };
-    if (answer.role !== role) {
-      // Read the cloud once, put the role back on this phone, then send it again.
-      await pullCloudRows().catch(() => undefined);
-      await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [role, nowIso(), userId]);
-      await pushCloudRows(key);
-      answer = await cloudRoleOf();
-    }
-    if (answer.problem) return { warning: `The cloud did not answer. Check the internet, then press Save role again. ${answer.problem}` };
-    if (answer.role !== role) {
-      return {
-        warning:
-          answer.role === null
-            ? 'The cloud has no staff row for this email yet. Check the internet, then press Save role again.'
-            : `The cloud still has the old role (${answer.role}). Check the internet, then press Save role again.`,
-      };
-    }
+    await writeCloudRole(user.email, role);
   } catch (e) {
     return { warning: `The new role is on this phone only. ${e instanceof Error ? e.message : 'The cloud did not answer.'}` };
+  }
+  const saved = await readCloudRole(user.email);
+  if (saved !== role) {
+    return { warning: 'The cloud still has the old role. Check the internet, then press Save role again.' };
   }
   return { warning: null };
 }

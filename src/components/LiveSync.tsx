@@ -1,10 +1,11 @@
-import { first, onLocalWrite } from '@/db/client';
+import { first, nowIso, onLocalWrite, run } from '@/db/client';
 import NetInfo from '@react-native-community/netinfo';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { effectivePermissions, type UserRow } from '@/data/auth';
+import { readCloudRole } from '@/data/staffRoles';
 import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
 import { homeForRole, liveSyncMs } from '@/lib/roles';
@@ -100,21 +101,38 @@ export function LiveSync() {
       if (!me || busy) return;
       busy = true;
       try {
-        const row = await first<Pick<UserRow, 'id' | 'role'>>('SELECT id, role FROM users WHERE id = ? AND active = 1', [me.id]);
-        if (!row?.role || row.role === me.role) return;
-        const permissions = await effectivePermissions(me.id, row.role);
-        useAuth.getState().setUser({ ...me, role: row.role, permissions });
+        // The role next to the login wins. The local staff row is the backup.
+        const cloudRole = me.email ? await readCloudRole(me.email) : null;
+        const row = cloudRole
+          ? null
+          : await first<Pick<UserRow, 'id' | 'role'>>('SELECT id, role FROM users WHERE id = ? AND active = 1', [me.id]);
+        const wanted = cloudRole ?? row?.role ?? null;
+        if (!wanted || wanted === me.role) return;
+        const permissions = await effectivePermissions(me.id, wanted);
+        await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [wanted, nowIso(), me.id]).catch(
+          () => undefined,
+        );
+        useAuth.getState().setUser({ ...me, role: wanted, permissions });
         void queryClient.invalidateQueries();
-        router.replace(homeForRole(row.role) as never);
+        router.replace(homeForRole(wanted) as never);
       } catch {
-        // Offline. The next sign-in reads the role again.
+        // Offline. The next check reads the role again.
       } finally {
         busy = false;
       }
     };
-    return onLiveChange(() => {
+    void takeRole();
+    const stop = onLiveChange(() => {
       void takeRole();
     });
+    // The role row is small and the table is quiet, so a slow check is enough.
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') void takeRole();
+    }, 20_000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
   }, [queryClient, router]);
 
   useEffect(() => {
