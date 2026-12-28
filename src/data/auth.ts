@@ -216,15 +216,48 @@ async function cloudMembershipForAccount(): Promise<{ businessId: string; role: 
 }
 
 /**
+ * The role that the owner set in the cart for this email.
+ *
+ * The cart is the truth. The cloud member table only knows owner and member,
+ * so it cannot tell a waiter from a manager. This reads the shared cart row.
+ */
+async function cartRoleForEmail(email: string, businessId: string | null): Promise<StaffRole | null> {
+  if (!businessId) return null;
+  try {
+    const { data, error } = await supabase
+      .from('cloud_rows')
+      .select('data')
+      .eq('business_id', businessId)
+      .eq('table_name', 'users')
+      .eq('deleted', false);
+    if (error) return null;
+    for (const item of (data ?? []) as { data?: { email?: string | null; role?: string } }[]) {
+      const row = item.data ?? {};
+      if (!row.email) continue;
+      if (normalizeEmail(String(row.email)) !== email) continue;
+      const role = String(row.role ?? '');
+      if (role === 'admin' || role === 'manager' || role === 'waiter' || role === 'kitchen') return role;
+    }
+  } catch {
+    // Offline. The local row or the cloud member row decides.
+  }
+  return null;
+}
+
+/**
  * Adds a cloud account to this phone after the cart data came down. The cloud
- * already checked the password and the role, so a manager can log in here
- * without waiting for the owner to upload a newer backup.
+ * already checked the password, so a manager can log in here without waiting
+ * for the owner to upload a newer backup.
+ *
+ * The role comes from the cart, not from the cloud member row. A waiter that
+ * the owner made stays a waiter on every phone.
  */
 async function adoptCloudAccount(input: {
   email: string;
   password: string;
   name: string | null;
   role: 'admin' | 'manager';
+  workspaceId: string;
 }): Promise<UserRow | null> {
   let business = await getBusiness();
   // A new phone may have no cart data yet. Create a small local cart so the
@@ -237,14 +270,15 @@ async function adoptCloudAccount(input: {
   const salt = randomSalt();
   const hash = await hashPin(input.password, salt);
   const now = nowIso();
+  const cartRole = await cartRoleForEmail(input.email, input.workspaceId);
   const existing = await findUserByEmail(input.email);
+  // Owner in the workspace is always the owner here. Every other account keeps
+  // the role that the cart gives it, so a waiter never opens the manager view.
+  const role: StaffRole = input.role === 'admin' ? 'admin' : (cartRole ?? existing?.role ?? input.role);
   if (existing) {
-    // A waiter or kitchen row that came down in the cart data keeps its role.
-    // The cloud member row only knows owner and member.
-    const keepRole = existing.role === 'waiter' || existing.role === 'kitchen';
     await run('UPDATE users SET business_id = ?, role = ?, pin_hash = ?, pin_salt = ?, active = 1, updated_at = ? WHERE id = ?', [
       business.id,
-      keepRole ? existing.role : input.role,
+      role,
       hash,
       salt,
       now,
@@ -255,11 +289,11 @@ async function adoptCloudAccount(input: {
     await run(
       `INSERT INTO users (id, business_id, name, email, phone, role, pin_hash, pin_salt, active, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,1,?,?)`,
-      [uuid(), business.id, displayName, input.email, null, input.role, hash, salt, now, now],
+      [uuid(), business.id, displayName, input.email, null, role, hash, salt, now, now],
     );
     await run(
       `INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)`,
-      [uuid(), business.id, input.role, now],
+      [uuid(), business.id, role, now],
     );
   }
   return findUserByEmail(input.email);
@@ -340,7 +374,13 @@ export async function authenticateByEmail(emailInput: string, password: string):
     }
   }
 
-  const adopted = await adoptCloudAccount({ email: cloudEmail, password, name: cloudName, role: membership.role });
+  const adopted = await adoptCloudAccount({
+    email: cloudEmail,
+    password,
+    name: cloudName,
+    role: membership.role,
+    workspaceId: membership.businessId,
+  });
   if (!adopted) {
     throw new Error(
       restoreProblem
@@ -464,12 +504,13 @@ export async function restoreSession(): Promise<AuthUser | null> {
       }
       if (cloudEmail) {
         const membership = await cloudMembershipForAccount();
-        // The cloud says owner or member. A waiter or kitchen phone keeps its
-        // own role; the owner set it here, not in the cloud member table.
-        const keepRole = user.role === 'waiter' || user.role === 'kitchen';
-        if (membership && !keepRole && membership.role !== user.role) {
-          await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [membership.role, nowIso(), user.id]);
-          user.role = membership.role;
+        // The cart role wins. The cloud member row only says owner or member.
+        const workspaceId = await getSetting<string | null>('supabase_business_id', null);
+        const cartRole = await cartRoleForEmail(cloudEmail, workspaceId);
+        const wanted: StaffRole = cartRole ?? (membership?.role ?? user.role);
+        if (wanted !== user.role) {
+          await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [wanted, nowIso(), user.id]);
+          user.role = wanted;
         }
       }
     } catch {
@@ -485,6 +526,32 @@ export async function restoreSession(): Promise<AuthUser | null> {
     businessId: user.business_id,
     permissions: await effectivePermissions(user.id, user.role),
   };
+}
+
+/**
+ * The owner changes the role of a staff account.
+ *
+ * The cart row is the one truth, so the new role goes up to the cloud and
+ * every phone reads it. The owner row does not change here.
+ */
+export async function changeRole(userId: string, role: StaffRole): Promise<void> {
+  const user = await first<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
+  if (!user) throw new Error('Account not found.');
+  if (user.role === 'admin' || role === 'admin') {
+    throw new Error('The owner role does not change here.');
+  }
+  const now = nowIso();
+  await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [role, now, userId]);
+  await run(
+    'INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)',
+    [uuid(), user.business_id, role, now],
+  );
+  try {
+    const { pushCloudRows } = await import('@/sync/cloudRows');
+    await pushCloudRows();
+  } catch {
+    // No internet. The next sync sends the new role.
+  }
 }
 
 /** Forgets the saved account on sign-out. */

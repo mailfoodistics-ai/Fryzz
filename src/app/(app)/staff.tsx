@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import { Badge, Button, Card, EmptyState, Field, Header, Screen, SectionTitle, Sheet, Skeleton, Txt } from '@/components/ui';
 import { FadeIn } from '@/components/motion';
-import { changePassword, createUser, deleteUser, listUsers, type PublicUser } from '@/data/auth';
+import { changePassword, changeRole, createUser, deleteUser, listUsers, type PublicUser } from '@/data/auth';
 import { getBusiness } from '@/data/settings';
 import { roleLabel, STAFF_ROLES, type StaffRole } from '@/lib/roles';
 import { useAuth } from '@/state/auth';
@@ -33,6 +33,8 @@ export default function StaffScreen() {
   const [warning, setWarning] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [roleFor, setRoleFor] = useState<PublicUser | null>(null);
+  const [newRole, setNewRole] = useState<StaffRole>('waiter');
 
   const remove = (user: PublicUser) => {
     Alert.alert('Delete staff', `Delete ${user.name}? Their login is removed from this device and from the cloud workspace. This cannot be undone.`, [
@@ -86,6 +88,23 @@ export default function StaffScreen() {
       await queryClient.invalidateQueries({ queryKey: ['users'] });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not add the staff login.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveRole = async () => {
+    if (!roleFor || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await changeRole(roleFor.id, newRole);
+      setNotice(`${roleFor.name} is now a ${roleLabel(newRole).toLowerCase()} on every phone.`);
+      setRoleFor(null);
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not change the role.');
     } finally {
       setBusy(false);
     }
@@ -184,6 +203,20 @@ export default function StaffScreen() {
                     <Txt variant="smallStrong" tone="brand">Change password</Txt>
                   </Pressable>
                   {user.role !== 'admin' ? (
+                    <Pressable
+                      onPress={() => {
+                        setError(null);
+                        setNewRole(user.role);
+                        setRoleFor(user);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Change the role of ${user.name}`}
+                      hitSlop={6}
+                    >
+                      <Txt variant="smallStrong" tone="brand">Change role</Txt>
+                    </Pressable>
+                  ) : null}
+                  {user.role !== 'admin' ? (
                     <Pressable onPress={() => remove(user)} accessibilityRole="button" accessibilityLabel={`Delete ${user.name}`} hitSlop={6} disabled={deletingId === user.id}>
                       <Txt variant="smallStrong" tone="error">{deletingId === user.id ? 'Deleting…' : 'Delete'}</Txt>
                     </Pressable>
@@ -257,6 +290,43 @@ export default function StaffScreen() {
         <Txt variant="small" tone="muted">
           The app also creates a Supabase account and sends a verification email. The person must open that link before the first sign-in on their phone.
         </Txt>
+      </Sheet>
+
+      <Sheet
+        visible={!!roleFor}
+        onClose={() => setRoleFor(null)}
+        title={`Role for ${roleFor?.name ?? ''}`}
+        footer={<Button title="Save role" onPress={() => void saveRole()} loading={busy} />}
+      >
+        <View style={{ flexDirection: 'row', gap: spacing.sm, marginBottom: spacing.md }}>
+          {STAFF_ROLES.map((option) => {
+            const active = newRole === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => setNewRole(option.value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={{
+                  flex: 1,
+                  paddingVertical: spacing.sm,
+                  paddingHorizontal: spacing.xs,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: active ? colors.text : colors.border,
+                  backgroundColor: active ? colors.bgSecondary : colors.card,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ fontFamily: font.semibold, fontSize: 12, color: colors.text }}>{option.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Txt variant="small" tone="muted">
+          {STAFF_ROLES.find((option) => option.value === newRole)?.hint}. This phone's next sign-in opens that dashboard.
+        </Txt>
+        {error ? <Txt variant="small" tone="error">{error}</Txt> : null}
       </Sheet>
 
       <Sheet visible={!!passwordFor} onClose={() => setPasswordFor(null)} title={`New password for ${passwordFor?.name ?? ''}`} footer={<Button title="Save password" onPress={() => void savePassword()} loading={busy} />}>
