@@ -40,10 +40,13 @@ const PHONE_ONLY_SETTINGS = new Set([
   'cloud_row_hashes',
   'cloud_rows_pulled_at',
   'cloud_rows_checked_at',
+  'cloud_rows_read_at',
 ]);
 
 const HASH_KEY = 'cloud_row_hashes';
 const PULLED_KEY = 'cloud_rows_pulled_at';
+/** The cloud time of the newest row this phone has read or sent. */
+const READ_KEY = 'cloud_rows_read_at';
 const CHECK_KEY = 'cloud_rows_checked_at';
 const PAGE = 500;
 
@@ -189,11 +192,15 @@ export function pushCloudRows(): Promise<number> {
 }
 
 /**
- * The newer copy wins.
+ * A row the cloud changed after this phone read it wins.
  *
  * A phone can hold an old value, for example an old staff role. That old value
- * must never go back up to the cloud. When the cloud copy of a row is newer
- * than the local copy, this drops the local change and takes the cloud row.
+ * must never go back up to the cloud. The phone compares the cloud row's own
+ * time with the time of its last read, never with its own clock. A phone with a
+ * wrong clock can therefore not send an old value back up.
+ *
+ * The cloud time of a row this phone sent itself counts as read, so a local
+ * change that comes after a push still goes up.
  */
 async function dropStaleLocalRows(
   batch: Record<string, unknown>[],
@@ -225,6 +232,9 @@ async function dropStaleLocalRows(
   }
   if (!cloud.size) return batch;
 
+  // The cloud time of the last row this phone read. No phone clock is used.
+  const readAt =
+    (await getSetting<string | null>(READ_KEY, null)) ?? (await getSetting<string | null>(PULLED_KEY, null)) ?? '';
   const local = await first<{ id: string }>('SELECT id FROM businesses ORDER BY created_at LIMIT 1');
   const kept: Record<string, unknown>[] = [];
   for (const entry of batch) {
@@ -240,15 +250,17 @@ async function dropStaleLocalRows(
       continue;
     }
     const cloudAt = String(row.updated_at ?? '');
-    const localAt = String((entry.data as Record<string, unknown> | undefined)?.updated_at ?? '');
-    const cloudWins = !!cloudAt && !!localAt && !row.deleted && localAt < cloudAt;
+    const cloudWins = !!cloudAt && cloudAt > readAt;
     if (!cloudWins) {
       kept.push(entry);
       continue;
     }
-    // The cloud copy is newer. Keep it, and forget this old local change.
-    await applySharedRow(table, row.data ?? {}, local?.id ?? businessId);
-    hashes[key] = hashOf(table, row.data ?? {});
+    // The cloud changed this row after this phone read it. Keep the cloud
+    // value, and forget this old local change.
+    if (!row.deleted) {
+      await applySharedRow(table, row.data ?? {}, local?.id ?? businessId);
+      hashes[key] = hashOf(table, row.data ?? {});
+    }
   }
   return kept;
 }
@@ -292,10 +304,24 @@ async function pushCloudRowsOnce(): Promise<number> {
   }
 
   const safe = await dropStaleLocalRows(batch, businessId, next);
+  let newest = '';
   for (let index = 0; index < safe.length; index += 100) {
     const chunk = safe.slice(index, index + 100);
-    const { error } = await supabase.from('cloud_rows').upsert(chunk, { onConflict: 'business_id,table_name,row_id' });
+    // The returned time is the cloud time of these rows. The phone has now
+    // read them, so the next push does not treat them as someone else's.
+    const { data, error } = await supabase
+      .from('cloud_rows')
+      .upsert(chunk, { onConflict: 'business_id,table_name,row_id' })
+      .select('updated_at');
     if (error) throw new CloudRowsMissing(error.message);
+    for (const row of (data ?? []) as { updated_at?: string }[]) {
+      const at = String(row.updated_at ?? '');
+      if (at > newest) newest = at;
+    }
+  }
+  if (newest) {
+    const readAt = await getSetting<string | null>(READ_KEY, null);
+    if (!readAt || newest > readAt) await setSetting(READ_KEY, newest);
   }
 
   await setSetting(HASH_KEY, next);
@@ -483,7 +509,11 @@ async function pullCloudRowsOnce(): Promise<number> {
   }
 
   await setSetting(HASH_KEY, hashes);
-  if (newest) await setSetting(PULLED_KEY, newest);
+  if (newest) {
+    await setSetting(PULLED_KEY, newest);
+    const readAt = await getSetting<string | null>(READ_KEY, null);
+    if (!readAt || newest > readAt) await setSetting(READ_KEY, newest);
+  }
   lastApplied = applied;
   return applied;
 }
@@ -593,7 +623,10 @@ export async function restoreFromCloudRows(businessId?: string): Promise<{ rows:
 
   await setSetting(HASH_KEY, hashes);
   const newest = rows.reduce((latest, row) => (row.updated_at > latest ? row.updated_at : latest), '');
-  if (newest) await setSetting(PULLED_KEY, newest);
+  if (newest) {
+    await setSetting(PULLED_KEY, newest);
+    await setSetting(READ_KEY, newest);
+  }
   await setSetting('supabase_business_id', workspace);
   const { markDataResetDone } = await import('@/db/reset');
   await markDataResetDone();

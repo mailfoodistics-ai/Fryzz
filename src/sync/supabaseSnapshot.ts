@@ -31,6 +31,7 @@ const PHONE_ONLY_SETTINGS = [
   'cloud_row_hashes',
   'cloud_rows_pulled_at',
   'cloud_rows_checked_at',
+  'cloud_rows_read_at',
 ];
 const PHONE_ONLY_FILTER = PHONE_ONLY_SETTINGS.map((key) => `'${key}'`).join(', ');
 
