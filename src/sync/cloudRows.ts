@@ -186,9 +186,10 @@ async function collectLocalRows(): Promise<LocalRow[]> {
  * It shares the cloud lock with the downloads, so an upload never writes the
  * row marks while a download is reading them.
  */
-export function pushCloudRows(): Promise<number> {
+export function pushCloudRows(forceKeys?: string[]): Promise<number> {
   // The sync writes are not local changes, so they must not ask for a sync.
-  return withoutWriteSignal(() => withCloudLock(pushCloudRowsOnce));
+  const forced = forceKeys && forceKeys.length ? forceKeys : undefined;
+  return withoutWriteSignal(() => withCloudLock(() => pushCloudRowsOnce(forced)));
 }
 
 /**
@@ -206,7 +207,9 @@ async function dropStaleLocalRows(
   batch: Record<string, unknown>[],
   businessId: string,
   hashes: Hashes,
+  forced?: string[],
 ): Promise<Record<string, unknown>[]> {
+  const forcedKeys = new Set(forced ?? []);
   const wanted = new Map<string, string[]>();
   for (const entry of batch) {
     if (entry.deleted === true) continue;
@@ -246,6 +249,12 @@ async function dropStaleLocalRows(
       continue;
     }
     if (!row) {
+      kept.push(entry);
+      continue;
+    }
+    // The owner's own action on a row always goes up, so a slow read time
+    // never keeps a new role on one phone.
+    if (forcedKeys.has(key)) {
       kept.push(entry);
       continue;
     }
@@ -293,8 +302,18 @@ async function newestCloudTime(batch: Record<string, unknown>[], businessId: str
   return newest;
 }
 
-async function pushCloudRowsOnce(): Promise<number> {
+async function pushCloudRowsOnce(forced?: string[]): Promise<number> {
   const businessId = await workspaceId();
+  // A phone that has not read the cloud yet has no read time to compare with.
+  // Read the cloud first, so the guard can never block every push.
+  const knownRead = await getSetting<string | null>(READ_KEY, null) ?? (await getSetting<string | null>(PULLED_KEY, null));
+  if (!knownRead) {
+    try {
+      await pullCloudRowsOnce();
+    } catch {
+      // Offline or no shop row yet. The next round tries again.
+    }
+  }
   const local = await collectLocalRows();
   const hashes = await getSetting<Hashes>(HASH_KEY, {});
   const next: Hashes = { ...hashes };
@@ -331,7 +350,7 @@ async function pushCloudRowsOnce(): Promise<number> {
     delete next[key];
   }
 
-  const safe = await dropStaleLocalRows(batch, businessId, next);
+  const safe = await dropStaleLocalRows(batch, businessId, next, forced);
   for (let index = 0; index < safe.length; index += 100) {
     const chunk = safe.slice(index, index + 100);
     const { error } = await supabase.from('cloud_rows').upsert(chunk, { onConflict: 'business_id,table_name,row_id' });

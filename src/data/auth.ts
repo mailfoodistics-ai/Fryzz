@@ -148,13 +148,25 @@ export async function createUser(input: {
     [uuid(), input.businessId, input.role, now],
   );
 
-  // Put the new staff account into the cloud backup at once, so their phone can
-  // log in without waiting for the next sync. Best effort: sync covers a failure.
+  // Put the new staff account into the cloud at once, so their phone can log
+  // in with the right role without waiting for the next sync. Best effort: the
+  // next sync covers a failure.
   if (input.signUpCloud) {
-    void pushCloudSnapshotSoon();
+    void pushNewStaffRow(id);
   }
 
   return { id, notice, warning };
+}
+
+/** Sends one staff row up at once, with the role this phone chose. */
+async function pushNewStaffRow(userId: string): Promise<void> {
+  try {
+    const { pushCloudRows } = await import('@/sync/cloudRows');
+    await pushCloudRows([`users|${userId}`]);
+    void pushCloudSnapshotSoon();
+  } catch {
+    // No internet. The next sync sends the row.
+  }
 }
 
 /** Uploads a backup without blocking the screen. Errors stay quiet. */
@@ -559,32 +571,54 @@ export async function changeRole(userId: string, role: StaffRole): Promise<{ war
     'INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)',
     [uuid(), user.business_id, role, now],
   );
-  let warning: string | null = null;
+  const businessId = await getSetting<string | null>('supabase_business_id', null);
+  if (!businessId) {
+    return { warning: 'The cloud workspace link is missing on this phone. Log out, then log in again with the owner email and password.' };
+  }
+
+  const { pushCloudRows, pullCloudRows } = await import('@/sync/cloudRows');
+  const key = [`users|${userId}`];
+
+  /** The role this email has in the cloud right now, or null when it is gone. */
+  const cloudRoleOf = async (): Promise<{ role: string | null; problem: string | null }> => {
+    const { data, error } = await supabase
+      .from('cloud_rows')
+      .select('data,deleted')
+      .eq('business_id', businessId)
+      .eq('table_name', 'users')
+      .eq('row_id', userId)
+      .maybeSingle();
+    if (error) return { role: null, problem: error.message };
+    if (!data || data.deleted === true) return { role: null, problem: null };
+    return { role: String(((data.data ?? {}) as { role?: string }).role ?? ''), problem: null };
+  };
+
   try {
-    const { pushCloudRows } = await import('@/sync/cloudRows');
-    await pushCloudRows();
-    const businessId = await getSetting<string | null>('supabase_business_id', null);
-    if (!businessId) {
-      warning = 'The cloud workspace link is missing on this phone. Log out, then log in again with the owner email and password.';
-    } else {
-      const { data, error } = await supabase
-        .from('cloud_rows')
-        .select('data')
-        .eq('business_id', businessId)
-        .eq('table_name', 'users')
-        .eq('row_id', userId)
-        .maybeSingle();
-      const cloudRole = String(((data?.data ?? {}) as { role?: string }).role ?? '');
-      if (error) {
-        warning = `The cloud did not answer. Check the internet, then press Save role again. ${error.message}`;
-      } else if (cloudRole !== role) {
-        warning = 'The cloud still has the old role. Check the internet, then press Save role again.';
-      }
+    // The push carries this row even when this phone read the cloud a while
+    // ago, so the owner's own change always goes up.
+    await pushCloudRows(key);
+    let answer = await cloudRoleOf();
+    if (answer.problem) return { warning: `The cloud did not answer. Check the internet, then press Save role again. ${answer.problem}` };
+    if (answer.role !== role) {
+      // Read the cloud once, put the role back on this phone, then send it again.
+      await pullCloudRows().catch(() => undefined);
+      await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [role, nowIso(), userId]);
+      await pushCloudRows(key);
+      answer = await cloudRoleOf();
+    }
+    if (answer.problem) return { warning: `The cloud did not answer. Check the internet, then press Save role again. ${answer.problem}` };
+    if (answer.role !== role) {
+      return {
+        warning:
+          answer.role === null
+            ? 'The cloud has no staff row for this email yet. Check the internet, then press Save role again.'
+            : `The cloud still has the old role (${answer.role}). Check the internet, then press Save role again.`,
+      };
     }
   } catch (e) {
-    warning = `The new role is on this phone only. ${e instanceof Error ? e.message : 'The cloud did not answer.'}`;
+    return { warning: `The new role is on this phone only. ${e instanceof Error ? e.message : 'The cloud did not answer.'}` };
   }
-  return { warning };
+  return { warning: null };
 }
 
 /** Forgets the saved account on sign-out. */
