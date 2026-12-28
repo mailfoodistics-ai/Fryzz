@@ -98,9 +98,11 @@ export default function StaffScreen() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setWarning(null);
     try {
-      await changeRole(roleFor.id, newRole);
+      const result = await changeRole(roleFor.id, newRole);
       setNotice(`${roleFor.name} is now a ${roleLabel(newRole).toLowerCase()} on every phone.`);
+      setWarning(result.warning);
       setRoleFor(null);
       await queryClient.invalidateQueries({ queryKey: ['users'] });
     } catch (e) {
@@ -324,7 +326,7 @@ export default function StaffScreen() {
           })}
         </View>
         <Txt variant="small" tone="muted">
-          {STAFF_ROLES.find((option) => option.value === newRole)?.hint}. This phone's next sign-in opens that dashboard.
+          {STAFF_ROLES.find((option) => option.value === newRole)?.hint}. The person's phone opens that dashboard at once.
         </Txt>
         {error ? <Txt variant="small" tone="error">{error}</Txt> : null}
       </Sheet>

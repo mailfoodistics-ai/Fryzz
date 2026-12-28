@@ -265,6 +265,34 @@ async function dropStaleLocalRows(
   return kept;
 }
 
+/** The newest cloud time of the given rows, right after this phone sent them. */
+async function newestCloudTime(batch: Record<string, unknown>[], businessId: string): Promise<string> {
+  const wanted = new Map<string, string[]>();
+  for (const entry of batch) {
+    const table = String(entry.table_name);
+    const list = wanted.get(table) ?? [];
+    list.push(String(entry.row_id));
+    wanted.set(table, list);
+  }
+  let newest = '';
+  for (const [table, ids] of wanted) {
+    for (let index = 0; index < ids.length; index += 100) {
+      const { data, error } = await supabase
+        .from('cloud_rows')
+        .select('updated_at')
+        .eq('business_id', businessId)
+        .eq('table_name', table)
+        .in('row_id', ids.slice(index, index + 100));
+      if (error) return newest;
+      for (const row of (data ?? []) as { updated_at?: string }[]) {
+        const at = String(row.updated_at ?? '');
+        if (at > newest) newest = at;
+      }
+    }
+  }
+  return newest;
+}
+
 async function pushCloudRowsOnce(): Promise<number> {
   const businessId = await workspaceId();
   const local = await collectLocalRows();
@@ -304,24 +332,19 @@ async function pushCloudRowsOnce(): Promise<number> {
   }
 
   const safe = await dropStaleLocalRows(batch, businessId, next);
-  let newest = '';
   for (let index = 0; index < safe.length; index += 100) {
     const chunk = safe.slice(index, index + 100);
-    // The returned time is the cloud time of these rows. The phone has now
-    // read them, so the next push does not treat them as someone else's.
-    const { data, error } = await supabase
-      .from('cloud_rows')
-      .upsert(chunk, { onConflict: 'business_id,table_name,row_id' })
-      .select('updated_at');
+    const { error } = await supabase.from('cloud_rows').upsert(chunk, { onConflict: 'business_id,table_name,row_id' });
     if (error) throw new CloudRowsMissing(error.message);
-    for (const row of (data ?? []) as { updated_at?: string }[]) {
-      const at = String(row.updated_at ?? '');
-      if (at > newest) newest = at;
-    }
   }
-  if (newest) {
-    const readAt = await getSetting<string | null>(READ_KEY, null);
-    if (!readAt || newest > readAt) await setSetting(READ_KEY, newest);
+  // The phone has now sent these rows, so their new cloud time counts as read.
+  // A local change made after this push still goes up.
+  if (safe.length) {
+    const newest = await newestCloudTime(safe, businessId);
+    if (newest) {
+      const readAt = await getSetting<string | null>(READ_KEY, null);
+      if (!readAt || newest > readAt) await setSetting(READ_KEY, newest);
+    }
   }
 
   await setSetting(HASH_KEY, next);

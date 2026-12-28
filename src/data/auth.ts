@@ -272,6 +272,14 @@ async function adoptCloudAccount(input: {
   const now = nowIso();
   const cartRole = await cartRoleForEmail(input.email, input.workspaceId);
   const existing = await findUserByEmail(input.email);
+  // A staff account needs a cart row. Without one the cart does not know the
+  // role, and a waiter would open the manager view by mistake. Stop here and
+  // say what to do instead of opening the wrong dashboard.
+  if (input.role !== 'admin' && !cartRole && !existing) {
+    throw new Error(
+      'The cart has no staff row for this email yet. Ask the owner to open Staff, find this email and press Save again. Then sign in here once more.',
+    );
+  }
   // Owner in the workspace is always the owner here. Every other account keeps
   // the role that the cart gives it, so a waiter never opens the manager view.
   const role: StaffRole = input.role === 'admin' ? 'admin' : (cartRole ?? existing?.role ?? input.role);
@@ -504,10 +512,12 @@ export async function restoreSession(): Promise<AuthUser | null> {
       }
       if (cloudEmail) {
         const membership = await cloudMembershipForAccount();
-        // The cart role wins. The cloud member row only says owner or member.
+        // The cart role wins. The cloud member row only says owner or member,
+        // so it can never turn a waiter into a manager. When the cart role did
+        // not come down yet, this phone keeps the role it already has.
         const workspaceId = await getSetting<string | null>('supabase_business_id', null);
         const cartRole = await cartRoleForEmail(cloudEmail, workspaceId);
-        const wanted: StaffRole = cartRole ?? (membership?.role ?? user.role);
+        const wanted: StaffRole = cartRole ?? (membership?.role === 'admin' ? 'admin' : user.role);
         if (wanted !== user.role) {
           await run('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [wanted, nowIso(), user.id]);
           user.role = wanted;
@@ -533,8 +543,11 @@ export async function restoreSession(): Promise<AuthUser | null> {
  *
  * The cart row is the one truth, so the new role goes up to the cloud and
  * every phone reads it. The owner row does not change here.
+ *
+ * The cloud row is read back after the push. The warning says the truth when
+ * the cloud did not take the new role, so the owner is never left guessing.
  */
-export async function changeRole(userId: string, role: StaffRole): Promise<void> {
+export async function changeRole(userId: string, role: StaffRole): Promise<{ warning: string | null }> {
   const user = await first<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
   if (!user) throw new Error('Account not found.');
   if (user.role === 'admin' || role === 'admin') {
@@ -546,12 +559,32 @@ export async function changeRole(userId: string, role: StaffRole): Promise<void>
     'INSERT OR IGNORE INTO roles (id, business_id, name, is_system, created_at) VALUES (?,?,?,1,?)',
     [uuid(), user.business_id, role, now],
   );
+  let warning: string | null = null;
   try {
     const { pushCloudRows } = await import('@/sync/cloudRows');
     await pushCloudRows();
-  } catch {
-    // No internet. The next sync sends the new role.
+    const businessId = await getSetting<string | null>('supabase_business_id', null);
+    if (!businessId) {
+      warning = 'The cloud workspace link is missing on this phone. Log out, then log in again with the owner email and password.';
+    } else {
+      const { data, error } = await supabase
+        .from('cloud_rows')
+        .select('data')
+        .eq('business_id', businessId)
+        .eq('table_name', 'users')
+        .eq('row_id', userId)
+        .maybeSingle();
+      const cloudRole = String(((data?.data ?? {}) as { role?: string }).role ?? '');
+      if (error) {
+        warning = `The cloud did not answer. Check the internet, then press Save role again. ${error.message}`;
+      } else if (cloudRole !== role) {
+        warning = 'The cloud still has the old role. Check the internet, then press Save role again.';
+      }
+    }
+  } catch (e) {
+    warning = `The new role is on this phone only. ${e instanceof Error ? e.message : 'The cloud did not answer.'}`;
   }
+  return { warning };
 }
 
 /** Forgets the saved account on sign-out. */
