@@ -226,16 +226,22 @@ export async function downloadUpdate(apkUrl: string): Promise<void> {
 
 export type DownloadProgress = { bytes: number; total: number; percent: number };
 
+/** The release to install: its link, its version and its build number. */
+export type UpdateTarget = { apkUrl: string; version: string; versionCode?: number };
+
 /**
- * The APK file name carries the release link, so a file of an older release is
- * never installed by mistake.
+ * The APK file name carries the version.
+ *
+ * The download link stays the same on every release. A name without the
+ * version would keep the old file and install the old version again.
  */
-function updateFileName(apkUrl: string): string {
-  const tail = apkUrl.split('/').pop() ?? '';
-  const clean = tail.replace(/[^a-z0-9._-]/gi, '').slice(-40);
+function updateFileName(release: UpdateTarget): string {
+  const stamp = `${release.version}-${release.versionCode ?? 0}`;
+  const clean = stamp.replace(/[^a-z0-9._-]/gi, '') || 'app';
+  const text = `${release.apkUrl}|${stamp}`;
   let hash = 0;
-  for (let i = 0; i < apkUrl.length; i += 1) hash = (hash * 31 + apkUrl.charCodeAt(i)) | 0;
-  return `fryz-update-${Math.abs(hash).toString(36)}-${clean || 'app.apk'}`;
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+  return `fryz-update-${clean}-${Math.abs(hash).toString(36)}.apk`;
 }
 
 /**
@@ -248,13 +254,17 @@ function updateFileName(apkUrl: string): string {
  * the redirect itself.
  */
 export async function downloadAndInstallUpdate(
-  apkUrl: string,
+  release: UpdateTarget,
   onProgress?: (progress: DownloadProgress) => void,
 ): Promise<void> {
+  const apkUrl = release.apkUrl;
   if (!/^https:\/\//i.test(apkUrl)) throw new Error('The update link must start with https://');
   if (Platform.OS !== 'android') throw new Error('In-app updates work on Android only.');
 
-  const target = `${FileSystem.cacheDirectory}${updateFileName(apkUrl)}`;
+  const fileName = updateFileName(release);
+  const target = `${FileSystem.cacheDirectory}${fileName}`;
+  // A file from an older release must never be installed again.
+  await clearUpdateFile(fileName);
   // A finished file from a past tap needs no new download.
   const kept = await FileSystem.getInfoAsync(target).catch(() => null);
   const keptUsable = kept?.exists === true && (kept.size ?? 0) > 100_000;
@@ -280,9 +290,11 @@ export async function downloadAndInstallUpdate(
     }
   };
 
+  // The version in the link stops a cached copy of the old file.
+  const source = `${apkUrl}${apkUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(`${release.version}-${release.versionCode ?? 0}`)}`;
   const download = keptUsable
     ? null
-    : FileSystem.createDownloadResumable(apkUrl, target, { headers: { accept: '*/*' } }, reportProgress);
+    : FileSystem.createDownloadResumable(source, target, { headers: { accept: '*/*' } }, reportProgress);
 
   const result = keptUsable ? null : await download?.downloadAsync();
   const uri = result?.uri ?? target;
@@ -306,13 +318,13 @@ export async function downloadAndInstallUpdate(
 }
 
 /** Removes kept APK files, for example after a failed install. */
-export async function clearUpdateFile(): Promise<void> {
+export async function clearUpdateFile(keep?: string): Promise<void> {
   try {
     const folder = FileSystem.cacheDirectory ?? '';
     const names = await FileSystem.readDirectoryAsync(folder);
     await Promise.all(
       names
-        .filter((name) => name.startsWith('fryz-update-') && name.toLowerCase().endsWith('.apk'))
+        .filter((name) => name !== keep && name.startsWith('fryz-update-') && name.toLowerCase().endsWith('.apk'))
         .map((name) => FileSystem.deleteAsync(`${folder}${name}`, { idempotent: true }).catch(() => undefined)),
     );
   } catch {

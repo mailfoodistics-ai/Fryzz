@@ -1,11 +1,13 @@
-import { onLocalWrite } from '@/db/client';
+import { first, onLocalWrite } from '@/db/client';
 import NetInfo from '@react-native-community/netinfo';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
+import { effectivePermissions, type UserRow } from '@/data/auth';
 import { getSetting } from '@/data/settings';
 import { supabase } from '@/lib/supabase';
-import { liveSyncMs } from '@/lib/roles';
+import { homeForRole, liveSyncMs } from '@/lib/roles';
 import { cloudRowsAvailable, type CloudKey } from '@/sync/cloudRows';
 import { requestLivePull, requestPushSoon, stopLivePull } from '@/sync/livePull';
 import { onLiveChange } from '@/sync/livePing';
@@ -52,6 +54,7 @@ const ORDER_TABLES = new Set([
  */
 export function LiveSync() {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const syncing = useSync((state) => state.syncing);
   const role = useAuth((state) => state.user?.role);
 
@@ -86,6 +89,33 @@ export function LiveSync() {
   // A tap on this phone writes a local row. Send it at once, so the other
   // phones see it in about a second and not on the slow safety timer.
   useEffect(() => onLocalWrite(() => requestPushSoon()), []);
+
+  // The owner can change a role while this phone is open. Read this phone's
+  // own staff row again, take the new role, and open its dashboard at once.
+  // The person does not sign out and in again.
+  useEffect(() => {
+    let busy = false;
+    const takeRole = async () => {
+      const me = useAuth.getState().user;
+      if (!me || busy) return;
+      busy = true;
+      try {
+        const row = await first<Pick<UserRow, 'id' | 'role'>>('SELECT id, role FROM users WHERE id = ? AND active = 1', [me.id]);
+        if (!row?.role || row.role === me.role) return;
+        const permissions = await effectivePermissions(me.id, row.role);
+        useAuth.getState().setUser({ ...me, role: row.role, permissions });
+        void queryClient.invalidateQueries();
+        router.replace(homeForRole(row.role) as never);
+      } catch {
+        // Offline. The next sign-in reads the role again.
+      } finally {
+        busy = false;
+      }
+    };
+    return onLiveChange(() => {
+      void takeRole();
+    });
+  }, [queryClient, router]);
 
   useEffect(() => {
     void useSync.getState().refresh();

@@ -54,7 +54,7 @@ export default function UpdatesScreen() {
     setError(null);
     setMessage('Downloading the new version…');
     try {
-      await downloadAndInstallUpdate(result.latest.apkUrl, (next) => {
+      await downloadAndInstallUpdate(result.latest, (next) => {
         setProgress(next.percent);
         setReceived({ bytes: next.bytes, total: next.total });
       });

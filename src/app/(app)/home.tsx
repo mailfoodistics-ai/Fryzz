@@ -64,7 +64,7 @@ export default function HomeScreen() {
     setUpdateError(null);
     setUpdateProgress(0);
     try {
-      await downloadAndInstallUpdate(latest.apkUrl, (next) => setUpdateProgress(next.percent));
+      await downloadAndInstallUpdate(latest, (next) => setUpdateProgress(next.percent));
     } catch (e) {
       setUpdateError(e instanceof Error ? e.message : 'The download failed. Try again.');
     } finally {

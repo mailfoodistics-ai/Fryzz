@@ -188,6 +188,71 @@ export function pushCloudRows(): Promise<number> {
   return withoutWriteSignal(() => withCloudLock(pushCloudRowsOnce));
 }
 
+/**
+ * The newer copy wins.
+ *
+ * A phone can hold an old value, for example an old staff role. That old value
+ * must never go back up to the cloud. When the cloud copy of a row is newer
+ * than the local copy, this drops the local change and takes the cloud row.
+ */
+async function dropStaleLocalRows(
+  batch: Record<string, unknown>[],
+  businessId: string,
+  hashes: Hashes,
+): Promise<Record<string, unknown>[]> {
+  const wanted = new Map<string, string[]>();
+  for (const entry of batch) {
+    if (entry.deleted === true) continue;
+    const table = String(entry.table_name);
+    const list = wanted.get(table) ?? [];
+    list.push(String(entry.row_id));
+    wanted.set(table, list);
+  }
+  if (!wanted.size) return batch;
+
+  const cloud = new Map<string, CloudRow>();
+  for (const [table, ids] of wanted) {
+    for (let index = 0; index < ids.length; index += 100) {
+      const { data, error } = await supabase
+        .from('cloud_rows')
+        .select('table_name,row_id,data,deleted,updated_at')
+        .eq('business_id', businessId)
+        .eq('table_name', table)
+        .in('row_id', ids.slice(index, index + 100));
+      if (error) throw new CloudRowsMissing(error.message);
+      for (const row of (data ?? []) as CloudRow[]) cloud.set(`${row.table_name}|${row.row_id}`, row);
+    }
+  }
+  if (!cloud.size) return batch;
+
+  const local = await first<{ id: string }>('SELECT id FROM businesses ORDER BY created_at LIMIT 1');
+  const kept: Record<string, unknown>[] = [];
+  for (const entry of batch) {
+    const table = String(entry.table_name);
+    const key = `${table}|${String(entry.row_id)}`;
+    const row = cloud.get(key);
+    if (entry.deleted === true) {
+      kept.push(entry);
+      continue;
+    }
+    if (!row) {
+      kept.push(entry);
+      continue;
+    }
+    const cloudAt = String(row.updated_at ?? '');
+    const localAt = String((entry.data as Record<string, unknown> | undefined)?.updated_at ?? '');
+    const cloudWins = !!cloudAt && !!localAt && !row.deleted && localAt < cloudAt;
+    if (!cloudWins) {
+      kept.push(entry);
+      continue;
+    }
+    // The cloud copy is newer. Keep it, and forget this old local change.
+    await applySharedRow(table, row.data ?? {}, local?.id ?? businessId);
+    hashes[key] = hashOf(table, row.data ?? {});
+  }
+  return kept;
+}
+
 async function pushCloudRowsOnce(): Promise<number> {
   const businessId = await workspaceId();
   const local = await collectLocalRows();
@@ -226,8 +291,9 @@ async function pushCloudRowsOnce(): Promise<number> {
     delete next[key];
   }
 
-  for (let index = 0; index < batch.length; index += 100) {
-    const chunk = batch.slice(index, index + 100);
+  const safe = await dropStaleLocalRows(batch, businessId, next);
+  for (let index = 0; index < safe.length; index += 100) {
+    const chunk = safe.slice(index, index + 100);
     const { error } = await supabase.from('cloud_rows').upsert(chunk, { onConflict: 'business_id,table_name,row_id' });
     if (error) throw new CloudRowsMissing(error.message);
   }
@@ -235,8 +301,8 @@ async function pushCloudRowsOnce(): Promise<number> {
   await setSetting(HASH_KEY, next);
   // With nothing to send there is nothing to clear. Skipping this keeps a
   // quiet round short.
-  if (batch.length) await acknowledgePush();
-  return batch.length;
+  if (safe.length) await acknowledgePush();
+  return safe.length;
 }
 
 /** Local rows are now on the cloud, so the old queue and flags can clear. */
