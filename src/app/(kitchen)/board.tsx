@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Button, Card, Chip, EmptyState, Header, Screen, Txt } from '@/components/ui';
 import { addMade, finishItem, finishToken, kitchenBoard, kitchenDemand, type FlowToken } from '@/data/kitchenFlow';
 import { formatToken } from '@/lib/token';
@@ -192,9 +192,10 @@ function TokenCard({
         borderColor: started ? colors.brand : colors.border,
         padding: spacing.sm,
         gap: 6,
-        // Every card keeps the same height, also when the token has one item
-        // only. The button stays at the bottom.
-        minHeight: 178,
+        // Every card keeps the same height, no matter how many items the
+        // order has. Extra items scroll inside the card, so the grid stays
+        // even and the button stays at the bottom.
+        height: 224,
         justifyContent: 'space-between',
       }}
     >
@@ -218,6 +219,7 @@ function TokenCard({
         </View>
       </View>
 
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 4 }} showsVerticalScrollIndicator={false} nestedScrollEnabled>
       {token.items.map((item) => {
         const left = item.qty - item.doneQty;
         const done = left <= 0;
@@ -283,6 +285,7 @@ function TokenCard({
           </View>
         );
       })}
+      </ScrollView>
       </View>
 
       <Button
